@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.CaisseCafe" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFBF8</item>
+    </style>
+</resources>

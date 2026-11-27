@@ -1,0 +1,167 @@
+package fr.caisse.cafe.data
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.security.MessageDigest
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Longueur du code des collègues. */
+const val PIN_LENGTH = 4
+/** Longueur du code administrateur. */
+const val ADMIN_PIN_LENGTH = 6
+const val DEFAULT_ADMIN_PIN = "000000"
+
+/** Tous les montants sont stockés en centimes. [image] = chemin d'une photo locale, ou null. */
+data class Client(val id: Long, val name: String, val balance: Long, val active: Boolean, val image: String? = null)
+
+data class Product(
+    val id: Long,
+    val name: String,
+    val price: Long,
+    val emoji: String,
+    val active: Boolean,
+    val position: Int,
+    val image: String? = null,
+    /** Quantité en stock, ou null si le stock n'est pas suivi pour ce produit. */
+    val stock: Int? = null,
+    /** Seuil d'alerte « à racheter ». */
+    val lowStock: Int = 3,
+) {
+    val soldOut: Boolean get() = stock != null && stock <= 0
+    val low: Boolean get() = stock != null && stock <= lowStock
+}
+
+data class StockMove(val id: Long, val productName: String, val delta: Int, val reason: String, val ts: Long)
+
+/** Conditions d'obtention d'un badge. */
+object Rule {
+    const val MANUAL = "MANUAL"
+    const val CONSO_COUNT = "CONSO_COUNT"
+    const val PRODUCT_COUNT = "PRODUCT_COUNT"
+    const val SPENT = "SPENT"
+    const val RECHARGED = "RECHARGED"
+
+    val all = listOf(MANUAL, CONSO_COUNT, PRODUCT_COUNT, SPENT, RECHARGED)
+    val labels = mapOf(
+        MANUAL to "Attribué à la main",
+        CONSO_COUNT to "Nombre de consommations",
+        PRODUCT_COUNT to "Nombre d'un produit précis",
+        SPENT to "Montant dépensé",
+        RECHARGED to "Montant rechargé",
+    )
+
+    fun isMoney(type: String) = type == SPENT || type == RECHARGED
+}
+
+data class Badge(
+    val id: Long,
+    val name: String,
+    val emoji: String,
+    val image: String?,
+    val description: String,
+    val ruleType: String,
+    /** Seuil : quantité, ou centimes pour les règles de montant. */
+    val ruleValue: Long,
+    val ruleProductId: Long?,
+) {
+    val automatic: Boolean get() = ruleType != Rule.MANUAL
+}
+
+data class EarnedBadge(val badge: Badge, val ts: Long, val manual: Boolean)
+
+data class BadgeProgress(val badge: Badge, val current: Long)
+
+data class Appearance(
+    val name: String = "Caisse café",
+    val iconEmoji: String = "☕",
+    val iconImage: String? = null,
+    /** Couleur ARGB du fond, ou null. */
+    val bgColor: Long? = null,
+    val bgImage: String? = null,
+)
+
+fun ruleDescription(b: Badge, productName: String? = null): String = when (b.ruleType) {
+    Rule.CONSO_COUNT -> "Consommer ${b.ruleValue} produits"
+    Rule.PRODUCT_COUNT -> "Prendre ${b.ruleValue} × ${productName ?: "produit"}"
+    Rule.SPENT -> "Dépenser ${formatMoney(b.ruleValue)}"
+    Rule.RECHARGED -> "Recharger ${formatMoney(b.ruleValue)} au total"
+    else -> "Attribué par l'administrateur"
+}
+
+fun formatRuleAmount(type: String, v: Long): String = if (Rule.isMoney(type)) formatMoney(v) else v.toString()
+
+data class Txn(
+    val id: Long,
+    val clientId: Long,
+    val clientName: String,
+    val kind: String,
+    val productName: String?,
+    val qty: Int,
+    val amount: Long,
+    val method: String?,
+    val note: String?,
+    val ts: Long,
+    val cancelled: Boolean,
+)
+
+object Kind {
+    const val CONSO = "CONSO"
+    const val RECHARGE = "RECHARGE"
+    const val AJUST = "AJUST"
+}
+
+data class ProductStat(val name: String, val qty: Int, val total: Long)
+
+data class Stats(
+    val products: List<ProductStat>,
+    val totalConso: Long,
+    val totalRecharges: Long,
+    val totalBalances: Long,
+    val negativeClients: List<Client>,
+)
+
+sealed interface ConsumeResult {
+    data class Ok(val newBalance: Long, val newBadges: List<Badge> = emptyList()) : ConsumeResult
+    data class Insufficient(val balance: Long) : ConsumeResult
+    data class OutOfStock(val productName: String, val left: Int) : ConsumeResult
+    data object Error : ConsumeResult
+}
+
+fun hashPin(pin: String): String =
+    MessageDigest.getInstance("SHA-256")
+        .digest("caisse-cafe:$pin".toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+private val moneyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.FRANCE)
+
+fun formatMoney(cents: Long): String = moneyFormat.format(cents / 100.0)
+
+fun formatSigned(cents: Long): String = (if (cents > 0) "+" else "") + formatMoney(cents)
+
+/** "12,5" / "12.50" / "12 €" -> 1250. Renvoie null si invalide. */
+fun parseMoney(text: String): Long? {
+    val clean = text.replace(Regex("[\\s\\u00A0\\u202F€]"), "").replace(',', '.')
+    if (clean.isEmpty()) return null
+    return try {
+        BigDecimal(clean).movePointRight(2).setScale(0, RoundingMode.HALF_UP).toLong()
+    } catch (e: NumberFormatException) {
+        null
+    }
+}
+
+/** 1250 -> "12,50" (pour pré-remplir un champ). */
+fun plainMoney(cents: Long): String = BigDecimal(cents).movePointLeft(2).toPlainString().replace('.', ',')
+
+private val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE)
+
+fun formatDate(ts: Long): String = synchronized(dateFormat) { dateFormat.format(Date(ts)) }
+
+fun txnLabel(t: Txn): String = when (t.kind) {
+    Kind.CONSO -> "${t.qty} × ${t.productName ?: "?"}"
+    Kind.RECHARGE -> "Recharge" + (t.method?.let { " ($it)" } ?: "")
+    Kind.AJUST -> "Correction de solde"
+    else -> t.kind
+}
