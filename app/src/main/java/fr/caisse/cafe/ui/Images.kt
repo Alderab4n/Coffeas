@@ -197,17 +197,17 @@ fun ImagePicker(path: String?, onChange: (String?) -> Unit, round: Boolean, plac
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(false) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
-            loading = true
-            scope.launch {
-                val p = withContext(Dispatchers.IO) { ImageStore.import(ctx, uri) }
-                loading = false
-                if (p != null) onChange(p)
-                else Toast.makeText(ctx, "Impossible de lire cette image", Toast.LENGTH_SHORT).show()
-            }
+    val import: (Uri) -> Unit = { uri ->
+        loading = true
+        scope.launch {
+            val p = withContext(Dispatchers.IO) { ImageStore.import(ctx, uri) }
+            loading = false
+            if (p != null) onChange(p)
+            else Toast.makeText(ctx, "Impossible de lire cette image", Toast.LENGTH_SHORT).show()
         }
     }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) import(uri) }
+    val takePhoto = rememberTakePhoto(import)
     val img = rememberImage(path)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Box(
@@ -225,7 +225,8 @@ fun ImagePicker(path: String?, onChange: (String?) -> Unit, round: Boolean, plac
         Column {
             OutlinedButton(onClick = {
                 launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            }) { Text(if (path == null) "Choisir une photo" else "Changer la photo") }
+            }) { Text("Galerie") }
+            OutlinedButton(onClick = takePhoto) { Text("Appareil photo") }
             if (path != null) TextButton(onClick = { onChange(null) }) { Text("Retirer la photo") }
         }
     }

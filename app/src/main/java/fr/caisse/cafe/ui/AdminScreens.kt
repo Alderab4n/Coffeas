@@ -6,12 +6,39 @@ import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import fr.caisse.cafe.data.Profit
+import androidx.compose.runtime.mutableStateListOf
+import fr.caisse.cafe.data.ConsoPoint
+import fr.caisse.cafe.data.Kind
+import fr.caisse.cafe.data.exportPdf
+import fr.caisse.cafe.data.exportListPdf
+import fr.caisse.cafe.data.Cash
+import fr.caisse.cafe.data.CashMove
+import fr.caisse.cafe.data.NO_LIMIT
+import fr.caisse.cafe.data.RECHARGE
+import fr.caisse.cafe.data.CORRECTION
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.height
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,7 +58,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -54,12 +80,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -102,11 +126,52 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Calendar
 
+private enum class Section(val title: String, val emoji: String) {
+    COMPTES("Comptes", "👥"), PRODUITS("Produits et stock", "📦"),
+    HISTORIQUE("Historique", "🧾"), BILAN("Bilan", "📊"), BADGES("Badges", "🏅"), REGLAGES("Réglages", "⚙️"),
+}
+
+/** Début de période des filtres « 7 jours », « 30 jours », « Ce mois-ci », « Depuis le début ». */
+private fun periodStart(i: Int): Long = when (i) {
+    0 -> System.currentTimeMillis() - 7L * 86_400_000
+    1 -> System.currentTimeMillis() - 30L * 86_400_000
+    2 -> Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
+    else -> 0L
+}
+
+/** Le mois en cours et les 11 précédents : (« novembre 2026 », début, début du mois suivant). */
+private fun lastMonths(): List<Triple<String, Long, Long>> {
+    val fmt = SimpleDateFormat("MMMM yyyy", Locale.FRANCE)
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    return (0 until 12).map {
+        val start = cal.timeInMillis
+        val label = fmt.format(cal.time)
+        cal.add(Calendar.MONTH, 1)
+        val end = cal.timeInMillis
+        cal.add(Calendar.MONTH, -2)
+        Triple(label, start, end)
+    }
+}
+
+private fun todayStart(): Long = Calendar.getInstance().apply {
+    set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+}.timeInMillis
+
 @Composable
 fun AdminScreen(vm: AppViewModel, onExit: () -> Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var section by rememberSaveable { mutableStateOf<Section?>(null) }
+    // Sous-page plein écran de « Produits et stock » (courses, inventaire, fiche produit…), null = page d'accueil.
+    var page by rememberSaveable { mutableStateOf<String?>(null) }
+    val products by vm.allProducts.collectAsState()
     var lastTouch by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val tabs = listOf("Comptes", "Produits", "Stocks", "Badges", "Historique", "Bilan", "Apparence", "Réglages")
+    val back: () -> Unit = { if (page != null) page = null else if (section != null) section = null else onExit() }
+    BackHandler(enabled = section != null, onBack = back)
 
     // Sécurité : on quitte l'administration après 5 min sans toucher l'écran.
     LaunchedEffect(lastTouch) {
@@ -125,32 +190,113 @@ fun AdminScreen(vm: AppViewModel, onExit: () -> Unit) {
         },
         topBar = {
             TopAppBar(
-                title = { Text("Administration") },
+                title = {
+                    val p = page
+                    Text(if (p != null) stockPageTitle(p, products) else section?.let { "${it.emoji}  ${it.title}" } ?: "Administration")
+                },
                 navigationIcon = {
-                    IconButton(onClick = onExit) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Retour à la caisse")
+                    IconButton(onClick = back) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = when {
+                                page != null -> "Retour à Produits et stock"
+                                section != null -> "Retour à l'accueil admin"
+                                else -> "Retour à la caisse"
+                            },
+                        )
                     }
                 },
             )
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            ScrollableTabRow(selectedTabIndex = tab, edgePadding = 8.dp) {
-                tabs.forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) }) }
-            }
-            when (tab) {
-                0 -> ClientsTab(vm)
-                1 -> ProductsTab(vm)
-                2 -> StocksTab(vm)
-                3 -> BadgesTab(vm)
-                4 -> HistoryTab(vm)
-                5 -> StatsTab(vm)
-                6 -> AppearanceTab(vm)
-                else -> SettingsTab(vm)
+            when (section) {
+                null -> AdminHome(vm) { section = it; page = null }
+                Section.COMPTES -> ClientsTab(vm)
+                Section.PRODUITS -> ProductsStockTab(vm, page) { page = it }
+                Section.BADGES -> BadgesTab(vm)
+                Section.HISTORIQUE -> HistoryTab(vm)
+                Section.BILAN -> BilanScreen(vm)
+                Section.REGLAGES -> SettingsTab(vm)
             }
         }
     }
 }
+
+/** Accueil de l'admin : une grande case par section, avec un résumé de ce qui demande une action. */
+@Composable
+private fun AdminHome(vm: AppViewModel, onOpen: (Section) -> Unit) {
+    val clients by vm.clients.collectAsState()
+    val products by vm.allProducts.collectAsState()
+    val badges by vm.badges.collectAsState()
+    val version by vm.version.collectAsState()
+    var todayOps by remember { mutableIntStateOf(0) }
+    var cash by remember { mutableLongStateOf(0L) }
+    var cashAlert by remember { mutableStateOf(false) }
+    LaunchedEffect(version) {
+        todayOps = vm.read { history(null, 10_000, from = todayStart()).size }
+        cash = vm.read { cashBalance() }
+        cashAlert = vm.read { lastRecount()?.let { kotlin.math.abs(it.amount) >= tolerance } ?: false }
+    }
+    val negative = clients.count { it.balance < 0 }
+    val toBuy = products.count { it.active && it.low }
+
+    fun summary(s: Section): Pair<String, Boolean> = when (s) {
+        Section.COMPTES -> "${clients.size} compte(s)" + (if (negative > 0) " · $negative à découvert" else "") to (negative > 0)
+        Section.PRODUITS -> (if (toBuy > 0) "$toBuy à racheter" else "${products.count { it.active }} en vente") to (toBuy > 0)
+        Section.BADGES -> "${badges.size} badge(s)" to false
+        Section.HISTORIQUE -> "$todayOps opération(s) aujourd'hui" to false
+        Section.BILAN -> "Caisse ${formatMoney(cash)}" + (if (cashAlert) " · écart" else "") to cashAlert
+        Section.REGLAGES -> "Apparence, découvert, codes" to false
+    }
+
+    // Les 6 cases remplissent tout l'écran : 2 lignes de 3 en paysage, 3 lignes de 2 en portrait.
+    BoxWithConstraints(Modifier.fillMaxSize().padding(16.dp)) {
+        val perRow = if (maxWidth > maxHeight) 3 else 2
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Section.entries.chunked(perRow).forEach { row ->
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    row.forEach { s ->
+                        val (text, alert) = summary(s)
+                        AdminTile(s, text, alert, Modifier.weight(1f).fillMaxHeight()) { onOpen(s) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Grande case de l'accueil admin : l'icône et les textes grandissent avec la taille de la case. */
+@Composable
+private fun AdminTile(s: Section, text: String, alert: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    ElevatedCard(
+        onClick = onClick,
+        colors = if (alert) CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+        else CardDefaults.elevatedCardColors(),
+        modifier = modifier,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
+            val unit = minOf(maxHeight.value, maxWidth.value * 0.8f) // dp
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy((unit * 0.04f).dp)) {
+                Text(s.emoji, fontSize = (unit * 0.32f).sp)
+                Text(s.title, fontSize = (unit * 0.11f).sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text, fontSize = (unit * 0.07f).sp, fontWeight = if (alert) FontWeight.Bold else null,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/** Flèches pour changer l'ordre d'affichage d'une ligne. */
+@Composable
+private fun OrderArrows(index: Int, size: Int, onMove: (Int) -> Unit) {
+    IconButton(onClick = { onMove(-1) }, enabled = index > 0) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Monter") }
+    IconButton(onClick = { onMove(1) }, enabled = index < size - 1) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Descendre") }
+}
+
+private fun <T> List<T>.swapped(i: Int, d: Int): List<T> = toMutableList().also { java.util.Collections.swap(it, i, i + d) }
 
 // =====================================================================
 // Comptes
@@ -173,7 +319,7 @@ private fun ClientsTab(vm: AppViewModel) {
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
-            items(clients, key = { it.id }) { c ->
+            itemsIndexed(clients, key = { _, c -> c.id }) { i, c ->
                 ListItem(
                     leadingContent = { Avatar(c.name, c.image, 40.dp) },
                     headlineContent = { Text(c.name) },
@@ -183,9 +329,13 @@ private fun ClientsTab(vm: AppViewModel) {
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             FilledTonalButton(onClick = { recharging = c }) { Text("Recharger") }
-                            IconButton(onClick = { editing = c }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
+                            OrderArrows(i, clients.size) { d ->
+                                val ids = clients.map { it.id }.swapped(i, d)
+                                scope.launch { vm.write { setClientOrder(ids) } }
+                            }
                         }
                     },
+                    modifier = Modifier.clickable(onClickLabel = "Modifier") { editing = c },
                 )
                 HorizontalDivider()
             }
@@ -303,13 +453,13 @@ private fun ClientDialog(
 
 @Composable
 private fun RechargeDialog(client: Client, onDismiss: () -> Unit, onSave: (Long, String, String?) -> Unit) {
-    val methods = listOf("Espèces", "Virement", "Correction")
+    val methods = listOf(RECHARGE, CORRECTION)
     var amount by remember { mutableStateOf("") }
     var method by remember { mutableStateOf(methods[0]) }
     var note by remember { mutableStateOf("") }
     // Correction : on choisit « Retirer » ou « Ajouter », pas besoin de taper le signe moins.
     var remove by remember { mutableStateOf(true) }
-    val isCorrection = method == "Correction"
+    val isCorrection = method == CORRECTION
     val raw = parseMoney(amount)?.let { kotlin.math.abs(it) }
     val cents = raw?.let { if (isCorrection && remove) -it else it }
     val valid = raw != null && raw > 0
@@ -375,103 +525,6 @@ private fun RechargeDialog(client: Client, onDismiss: () -> Unit, onSave: (Long,
 }
 
 // =====================================================================
-// Produits
-// =====================================================================
-
-@Composable
-private fun ProductsTab(vm: AppViewModel) {
-    val products by vm.allProducts.collectAsState()
-    val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf<Product?>(null) }
-    var creating by remember { mutableStateOf(false) }
-
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp)) {
-            items(products, key = { it.id }) { p ->
-                ListItem(
-                    leadingContent = {
-                        val img = rememberImage(p.image)
-                        if (img != null) {
-                            Image(
-                                img, null, contentScale = ContentScale.Crop,
-                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)),
-                            )
-                        } else {
-                            Text(p.emoji.ifBlank { "🛒" }, fontSize = 30.sp)
-                        }
-                    },
-                    headlineContent = {
-                        Text(p.name, textDecoration = if (p.active) null else TextDecoration.LineThrough)
-                    },
-                    supportingContent = {
-                        Text(formatMoney(p.price) + if (p.active) "" else " · masqué sur la tablette")
-                    },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(
-                                checked = p.active,
-                                onCheckedChange = { on ->
-                                    scope.launch { vm.write { saveProduct(p.id, p.name, p.price, p.emoji, on, p.image) } }
-                                },
-                            )
-                            IconButton(onClick = { editing = p }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
-                        }
-                    },
-                )
-                HorizontalDivider()
-            }
-        }
-        ExtendedFloatingActionButton(
-            onClick = { creating = true },
-            icon = { Icon(Icons.Default.Add, null) },
-            text = { Text("Nouveau produit") },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-        )
-    }
-
-    if (creating) {
-        ProductDialog(null, onDismiss = { creating = false }) { name, price, emoji, image ->
-            scope.launch { vm.write { saveProduct(null, name, price, emoji, true, image) }; creating = false }
-        }
-    }
-    editing?.let { p ->
-        ProductDialog(p, onDismiss = { editing = null }) { name, price, emoji, image ->
-            scope.launch { vm.write { saveProduct(p.id, name, price, emoji, p.active, image) }; editing = null }
-        }
-    }
-}
-
-@Composable
-private fun ProductDialog(product: Product?, onDismiss: () -> Unit, onSave: (String, Long, String, String?) -> Unit) {
-    var name by remember { mutableStateOf(product?.name ?: "") }
-    var price by remember { mutableStateOf(product?.let { plainMoney(it.price) } ?: "") }
-    var emoji by remember { mutableStateOf(product?.emoji ?: "") }
-    var image by remember { mutableStateOf(product?.image) }
-    val cents = parseMoney(price)
-    val valid = name.isNotBlank() && cents != null && cents > 0
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (product == null) "Nouveau produit" else "Modifier le produit") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                ImagePicker(image, { image = it }, round = false, placeholder = emoji.ifBlank { "📷" })
-                OutlinedTextField(name, { name = it }, label = { Text("Nom") }, singleLine = true)
-                MoneyField(price, { price = it }, "Prix")
-                OutlinedTextField(emoji, { emoji = it.take(4) }, label = { Text(if (image == null) "Icône (emoji)" else "Icône si pas de photo") }, singleLine = true)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(listOf("☕", "🍵", "🍫", "🥤", "🧃", "💧", "🍪", "🍬", "🥐", "🍎", "🍌", "🥨", "🍰", "🥪")) { e ->
-                        TextButton(onClick = { emoji = e }, contentPadding = PaddingValues(4.dp)) { Text(e, fontSize = 24.sp) }
-                    }
-                }
-            }
-        },
-        confirmButton = { Button(enabled = valid, onClick = { onSave(name.trim(), cents!!, emoji.trim(), image) }) { Text("Enregistrer") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Annuler") } },
-    )
-}
-
-// =====================================================================
 // Historique
 // =====================================================================
 
@@ -483,10 +536,16 @@ private fun HistoryTab(vm: AppViewModel) {
     val scope = rememberCoroutineScope()
     var filter by remember { mutableStateOf<Client?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    var rows by remember { mutableStateOf<List<Txn>>(emptyList()) }
+    var rows by remember { mutableStateOf<List<HistEntry>>(emptyList()) }
     var toCancel by remember { mutableStateOf<Txn?>(null) }
+    val collapsed = remember { mutableStateListOf<String>() }
 
-    LaunchedEffect(filter, version) { rows = vm.read { history(filter?.id) } }
+    LaunchedEffect(filter, version) {
+        val txns = vm.read { history(filter?.id) }.map { HistEntry(it.ts, it, null) }
+        // Opérations de caisse (sauf les versements, déjà visibles comme recharges) quand on regarde tous les comptes.
+        val cash = if (filter == null) vm.read { cashMoves() }.filter { it.kind != Cash.VERSEMENT }.map { HistEntry(it.ts, null, it) } else emptyList()
+        rows = (txns + cash).sortedByDescending { it.ts }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -511,23 +570,56 @@ private fun HistoryTab(vm: AppViewModel) {
             }
             Spacer(Modifier.weight(1f))
             OutlinedButton(onClick = {
+                val title = "Historique : " + (filter?.name ?: "tous les comptes et la caisse")
+                val lines = rows.map { e ->
+                    val t = e.txn
+                    val c = e.cash
+                    if (t != null) listOf(formatDate(t.ts), t.clientName, txnLabel(t) + if (t.cancelled) " (annulée)" else "", formatSigned(t.amount))
+                    else listOf(formatDate(c!!.ts), "Caisse", cashLabel(c), formatSigned(c.amount))
+                }
                 scope.launch {
-                    val f = vm.read { exportCsv(File(ctx.cacheDir, "exports")) }
-                    shareFile(ctx, f)
+                    val f = vm.read { exportListPdf(File(ctx.cacheDir, "exports"), "historique-caisse", title, listOf("Date", "Compte", "Opération", "Montant"), lines) }
+                    saveAndShare(ctx, f, "application/pdf", title)
                 }
             }) {
                 Icon(Icons.Default.Share, null)
                 Spacer(Modifier.width(8.dp))
-                Text("Exporter")
+                Text("Export PDF")
             }
+        }
+        val days = remember(rows) { rows.groupBy { dayKey(it.ts) } }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { collapsed.clear() }) { Text("Tout dérouler") }
+            OutlinedButton(onClick = { collapsed.clear(); collapsed.addAll(days.keys) }) { Text("Tout fermer") }
         }
         if (rows.isEmpty()) {
             Text("Aucune opération.", Modifier.padding(16.dp))
         }
         LazyColumn(Modifier.fillMaxSize()) {
-            items(rows, key = { it.id }) { t ->
-                TxnRow(t, onCancel = if (t.cancelled) null else ({ toCancel = t }))
-                HorizontalDivider()
+            days.forEach { (day, list) ->
+                val open = day !in collapsed
+                item(key = "d$day") {
+                    val conso = list.mapNotNull { it.txn }.filter { it.kind == Kind.CONSO && !it.cancelled }
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        leadingContent = {
+                            Icon(if (open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null)
+                        },
+                        headlineContent = { Text(dayLabel(list.first().ts), fontWeight = FontWeight.Bold) },
+                        trailingContent = {
+                            Text("${conso.sumOf { it.qty }} conso · ${formatMoney(-conso.sumOf { it.amount })}")
+                        },
+                        modifier = Modifier.clickable(onClickLabel = if (open) "Replier la journée" else "Déplier la journée") {
+                            if (open) collapsed.add(day) else collapsed.remove(day)
+                        },
+                    )
+                }
+                if (open) items(list, key = { e -> e.txn?.let { "t${it.id}" } ?: "c${e.cash!!.id}" }) { e ->
+                    val t = e.txn
+                    if (t != null) TxnRow(t, onCancel = if (t.cancelled) null else ({ toCancel = t }))
+                    else CashRow(e.cash!!)
+                    HorizontalDivider()
+                }
             }
         }
     }
@@ -579,60 +671,293 @@ private fun TxnRow(t: Txn, onCancel: (() -> Unit)?) {
     )
 }
 
-private fun shareFile(ctx: Context, f: File) {
+/** Sauvegarde complète (base + photos) dans un .zip, et restauration depuis un tel fichier. */
+@Composable
+private fun BackupSection(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var toImport by remember { mutableStateOf<android.net.Uri?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) toImport = uri
+    }
+
+    Text("Sauvegarde", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Une mise à jour de l'app garde les données. La sauvegarde sert à changer de tablette ou à réinstaller : " +
+            "elle contient tout (comptes, produits, stock, historique, caisse, badges, réglages, photos).",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(enabled = !busy, onClick = {
+            busy = true
+            scope.launch {
+                val f = vm.read { exportBackup(File(ctx.cacheDir, "exports")) }
+                busy = false
+                saveAndShare(ctx, f, "application/zip", "Sauvegarde caisse café")
+            }
+        }) { Text("Exporter toute la base") }
+        OutlinedButton(enabled = !busy, onClick = { pick.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
+            Text("Importer une sauvegarde")
+        }
+    }
+
+    toImport?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { toImport = null },
+            title = { Text("Importer cette sauvegarde ?") },
+            text = {
+                Text(
+                    "Toutes les données actuelles de la tablette seront remplacées par celles de la sauvegarde, " +
+                        "y compris le code administrateur. Une copie de la base actuelle est gardée sur la tablette."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        toImport = null
+                        busy = true
+                        scope.launch {
+                            val error = try {
+                                ctx.contentResolver.openInputStream(uri)?.use { input -> vm.write { importBackup(input) } } ?: "Fichier illisible."
+                            } catch (e: Exception) {
+                                "Import impossible : ${e.message}"
+                            }
+                            busy = false
+                            Toast.makeText(ctx, error ?: "Sauvegarde importée", Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                ) { Text("Remplacer les données") }
+            },
+            dismissButton = { TextButton(onClick = { toImport = null }) { Text("Annuler") } },
+        )
+    }
+}
+
+/** Ligne de l'historique : une opération de compte ou un mouvement de caisse. */
+private data class HistEntry(val ts: Long, val txn: Txn?, val cash: CashMove?)
+
+@Composable
+private fun CashRow(c: CashMove) {
+    val deco = if (c.cancelled) TextDecoration.LineThrough else null
+    ListItem(
+        headlineContent = { Text("💶 " + cashLabel(c), textDecoration = deco) },
+        supportingContent = { Text(listOfNotNull(formatDate(c.ts), "Caisse", if (c.cancelled) "annulé" else null).joinToString(" · ")) },
+        trailingContent = {
+            Text(
+                formatSigned(c.amount), fontWeight = FontWeight.Bold, textDecoration = deco,
+                color = if (c.amount >= 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+            )
+        },
+    )
+}
+
+/** Enregistre le fichier dans « Téléchargements » de la tablette, puis propose de le partager (mail, Drive…). */
+private fun saveAndShare(ctx: Context, f: File, mime: String, subject: String) {
+    try {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            }
+            ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)?.let { uri ->
+                ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+            }
+            Toast.makeText(ctx, "Enregistré dans Téléchargements : ${f.name}", Toast.LENGTH_SHORT).show()
+        } else {
+            // shortcut: avant Android 10, copie dans le dossier de l'app (pas de permission de stockage demandée).
+            ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)?.let { f.copyTo(File(it, f.name), overwrite = true) }
+        }
+    } catch (e: Exception) {
+        Toast.makeText(ctx, "Enregistrement impossible : ${e.message}", Toast.LENGTH_LONG).show()
+    }
+    shareFile(ctx, f, mime, subject)
+}
+
+private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.FRANCE)
+private val dayLabelFormat = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRANCE)
+
+private fun dayKey(ts: Long): String = synchronized(dayKeyFormat) { dayKeyFormat.format(Date(ts)) }
+private fun dayLabel(ts: Long): String =
+    synchronized(dayLabelFormat) { dayLabelFormat.format(Date(ts)) }.replaceFirstChar { it.titlecase(Locale.FRANCE) }
+
+private fun shareFile(ctx: Context, f: File, mime: String = "text/csv", subject: String = "Historique caisse café") {
     try {
         val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/csv"
+            type = mime
             putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, "Historique caisse café")
+            putExtra(Intent.EXTRA_SUBJECT, subject)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        ctx.startActivity(Intent.createChooser(send, "Exporter l'historique"))
+        ctx.startActivity(Intent.createChooser(send, subject))
     } catch (e: Exception) {
         Toast.makeText(ctx, "Export impossible : ${e.message}", Toast.LENGTH_LONG).show()
     }
 }
 
 // =====================================================================
-// Bilan (pour racheter les stocks)
+// Bilan : onglets Caisse / Produits / Bénéfices
 // =====================================================================
 
-@Composable
-private fun StatsTab(vm: AppViewModel) {
-    val version by vm.version.collectAsState()
-    val periods = listOf("7 jours", "30 jours", "Ce mois-ci", "Depuis le début")
-    var period by rememberSaveable { mutableIntStateOf(1) }
-    var data by remember { mutableStateOf<Stats?>(null) }
+private val periods = listOf("7 jours", "30 jours", "Ce mois-ci", "Depuis le début")
 
-    LaunchedEffect(period, version) {
-        val from = when (period) {
-            0 -> System.currentTimeMillis() - 7L * 86_400_000
-            1 -> System.currentTimeMillis() - 30L * 86_400_000
-            2 -> Calendar.getInstance().apply {
-                set(Calendar.DAY_OF_MONTH, 1); set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            else -> 0L
+@Composable
+private fun BilanScreen(vm: AppViewModel) {
+    val tabs = listOf("💶  Caisse", "📦  Produits", "📈  Bénéfices")
+    var tab by rememberSaveable { mutableIntStateOf(1) }
+    var period by rememberSaveable { mutableIntStateOf(1) } // période commune aux onglets Produits et Bénéfices
+    Column(Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = tab) {
+            tabs.forEachIndexed { i, t -> Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) }) }
         }
-        data = vm.read { stats(from) }
+        when (tab) {
+            0 -> CashTab(vm)
+            1 -> StatsTab(vm, period) { period = it }
+            else -> ProfitTab(vm, period) { period = it }
+        }
+    }
+}
+
+@Composable
+private fun PeriodChips(period: Int, onPeriod: (Int) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(periods.size) { i -> FilterChip(selected = period == i, onClick = { onPeriod(i) }, label = { Text(periods[i]) }) }
+    }
+}
+
+/** Onglet Bénéfices : marge sur les ventes, pertes d'inventaire, écarts de caisse, bénéfice net, détail par produit. */
+@Composable
+private fun ProfitTab(vm: AppViewModel, period: Int, onPeriod: (Int) -> Unit) {
+    val version by vm.version.collectAsState()
+    var profit by remember { mutableStateOf<Profit?>(null) }
+    var stats by remember { mutableStateOf<Stats?>(null) }
+    var points by remember { mutableStateOf<List<ConsoPoint>>(emptyList()) }
+    var from by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(period, version) {
+        from = periodStart(period)
+        profit = vm.read { profit(from) }
+        stats = vm.read { stats(from) }
+        points = vm.read { consoPoints(from) }
     }
 
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { PeriodChips(period, onPeriod) }
+        val p = profit ?: return@LazyColumn
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(periods.size) { i ->
-                    FilterChip(selected = period == i, onClick = { period = i }, label = { Text(periods[i]) })
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Bénéfice net", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        formatMoney(p.net), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                        color = if (p.net >= 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+                    )
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    SummaryLine("Ventes", formatMoney(p.sales))
+                    SummaryLine("− Coût des produits vendus (coût moyen)", formatMoney(p.cost))
+                    SummaryLine("= Marge", formatMoney(p.margin))
+                    SummaryLine("± Écarts d'inventaire (− = disparu du frigo)", formatSigned(-p.inventoryLoss))
+                    SummaryLine("± Écarts de recomptage de la caisse", formatSigned(p.cashGap))
+                    SummaryLine("= Bénéfice net", formatMoney(p.net))
+                    if (p.salesWithoutCost > 0) Text(
+                        "${formatMoney(p.salesWithoutCost)} de ventes concernent des produits sans coût d'achat connu : " +
+                            "leur marge est surestimée. Faites des courses avec ces produits pour connaître leur coût.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                    )
                 }
             }
         }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Marge par jour (€)", style = MaterialTheme.typography.titleSmall)
+                    BarChart(consoBuckets(points, from) { (it.amount - it.cost) / 100f })
+                }
+            }
+        }
+        item { Text("Marge par produit", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+        val rows = stats?.products.orEmpty().sortedByDescending { it.total - (it.cost ?: 0) }
+        if (rows.isEmpty()) item { Text("Rien de vendu sur cette période.") }
+        items(rows, key = { "m" + it.name }) { s ->
+            val cost = s.cost ?: 0L
+            val margin = s.total - cost
+            ListItem(
+                headlineContent = { Text(s.name) },
+                supportingContent = {
+                    Text(
+                        "${s.qty} vendu(s) · ventes ${formatMoney(s.total)} · coût ${if (s.cost == null || cost == 0L) "inconnu" else formatMoney(cost)}" +
+                            if (s.total > 0 && cost > 0) " · ${margin * 100 / s.total} % de marge" else "",
+                    )
+                },
+                trailingContent = { Text(formatMoney(margin), fontWeight = FontWeight.Bold) },
+            )
+            HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun StatsTab(vm: AppViewModel, period: Int, onPeriod: (Int) -> Unit) {
+    val version by vm.version.collectAsState()
+    val allProducts by vm.allProducts.collectAsState()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var data by remember { mutableStateOf<Stats?>(null) }
+    var points by remember { mutableStateOf<List<ConsoPoint>>(emptyList()) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var from by remember { mutableLongStateOf(0L) }
+    var monthMenu by remember { mutableStateOf(false) }
+
+    LaunchedEffect(period, version) {
+        from = periodStart(period)
+        data = vm.read { stats(from) }
+        points = vm.read { consoPoints(from) }
+    }
+
+    selected?.let { name ->
+        ProductDetail(vm, name, from, periods[period]) { selected = null }
+        return
+    }
+
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item { PeriodChips(period, onPeriod) }
         val s = data ?: return@LazyColumn
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Consommation (unités)", style = MaterialTheme.typography.titleSmall)
+                    BarChart(consoBuckets(points, from))
+                }
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     SummaryLine("Consommé sur la période", formatMoney(s.totalConso))
                     SummaryLine("Rechargé sur la période", formatMoney(s.totalRecharges))
                     SummaryLine("Total des soldes actuels", formatMoney(s.totalBalances))
+                    Box(Modifier.padding(top = 8.dp)) {
+                        OutlinedButton(onClick = { monthMenu = true }) {
+                            Icon(Icons.Default.Share, null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Rapport PDF d'un mois")
+                            Icon(Icons.Default.ArrowDropDown, null)
+                        }
+                        DropdownMenu(expanded = monthMenu, onDismissRequest = { monthMenu = false }) {
+                            lastMonths().forEach { (label, start, end) ->
+                                DropdownMenuItem(text = { Text(label) }, onClick = {
+                                    monthMenu = false
+                                    scope.launch {
+                                        val f = vm.read { exportPdf(File(ctx.cacheDir, "exports"), start, end, label) }
+                                        saveAndShare(ctx, f, "application/pdf", "Caisse café : $label")
+                                    }
+                                })
+                            }
+                        }
+                    }
                     Text(
                         "Le total des soldes, c'est l'argent que vous avez déjà reçu et qui n'a pas encore été consommé.",
                         style = MaterialTheme.typography.bodySmall,
@@ -669,8 +994,56 @@ private fun StatsTab(vm: AppViewModel) {
         items(s.products, key = { it.name }) { p ->
             ListItem(
                 headlineContent = { Text(p.name) },
-                supportingContent = { Text("${p.qty} unité(s)") },
+                supportingContent = {
+                    Text("${p.qty} unité(s)")
+                },
                 trailingContent = { Text(formatMoney(p.total), fontWeight = FontWeight.Bold) },
+                modifier = Modifier.clickable(onClickLabel = "Voir le détail") { selected = p.name },
+            )
+            HorizontalDivider()
+        }
+    }
+}
+
+/** Détail d'un produit : graphique de sa consommation et qui l'a pris, quand. */
+@Composable
+private fun ProductDetail(vm: AppViewModel, name: String, from: Long, periodLabel: String, onBack: () -> Unit) {
+    val version by vm.version.collectAsState()
+    var points by remember { mutableStateOf<List<ConsoPoint>>(emptyList()) }
+    var rows by remember { mutableStateOf<List<Txn>>(emptyList()) }
+    BackHandler(onBack = onBack)
+    LaunchedEffect(name, from, version) {
+        points = vm.read { consoPoints(from, name) }
+        rows = vm.read { history(null, 1000, Kind.CONSO, name, from) }
+    }
+
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            TextButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Retour au bilan")
+            }
+        }
+        item {
+            Text(name, style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "$periodLabel : ${points.sumOf { it.qty }} unité(s) · ${formatMoney(points.sumOf { it.amount })}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Box(Modifier.padding(16.dp)) { BarChart(consoBuckets(points, from)) }
+            }
+        }
+        item { Text("Historique de consommation", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp)) }
+        if (rows.isEmpty()) item { Text("Rien sur cette période.") }
+        items(rows, key = { it.id }) { t ->
+            ListItem(
+                headlineContent = { Text("${t.qty} × par ${t.clientName}") },
+                supportingContent = { Text(formatDate(t.ts)) },
+                trailingContent = { Text(formatMoney(-t.amount), fontWeight = FontWeight.Bold) },
             )
             HorizontalDivider()
         }
@@ -695,8 +1068,11 @@ private fun SettingsTab(vm: AppViewModel) {
     val version by vm.version.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var allow by remember(limit) { mutableStateOf(limit > 0) }
-    var limitText by remember(limit) { mutableStateOf(if (limit > 0) plainMoney(limit) else "5") }
+    var noLimit by remember(limit) { mutableStateOf(limit == NO_LIMIT) }
+    var limitText by remember(limit) { mutableStateOf(if (limit >= 0) plainMoney(limit) else "5") }
+    var tolText by remember { mutableStateOf("") }
+    LaunchedEffect(version) { tolText = plainMoney(vm.read { tolerance }) }
+    val tolCents = parseMoney(tolText)
     var p1 by remember { mutableStateOf("") }
     var p2 by remember { mutableStateOf("") }
     var defaultPin by remember { mutableStateOf(false) }
@@ -708,27 +1084,31 @@ private fun SettingsTab(vm: AppViewModel) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Solde négatif", style = MaterialTheme.typography.titleMedium)
+        AppearanceSection(vm)
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        Text("Découvert", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Tolérer un petit découvert")
+                Text("Sans limite")
                 Text(
-                    if (allow) "Un collègue peut descendre jusqu'au montant ci-dessous."
-                    else "Impossible de consommer sans solde suffisant.",
+                    if (noLimit) "Un achat n'est jamais refusé pour solde insuffisant."
+                    else "Un achat est refusé si le solde passe sous la limite ci-dessous.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Switch(checked = allow, onCheckedChange = { allow = it })
+            Switch(checked = noLimit, onCheckedChange = { noLimit = it })
         }
-        if (allow) MoneyField(limitText, { limitText = it }, "Découvert maximum")
+        if (!noLimit) MoneyField(limitText, { limitText = it.replace("-", "") }, "Découvert maximum (ex. 5 = jusqu'à −5 €)")
+        MoneyField(tolText, { tolText = it.replace("-", "") }, "Tolérance d'écart (caisse et frigo)")
         Button(
-            enabled = !allow || (limitCents != null && limitCents > 0),
+            enabled = (noLimit || (limitCents != null && limitCents >= 0)) && tolCents != null && tolCents >= 0,
             onClick = {
                 scope.launch {
-                    val v = if (allow) limitCents ?: 0L else 0L
-                    vm.write { overdraftLimit = v }
-                    Toast.makeText(ctx, "Réglage enregistré", Toast.LENGTH_SHORT).show()
+                    val v = if (noLimit) NO_LIMIT else limitCents ?: 0L
+                    val t = tolCents ?: 0L
+                    vm.write { overdraftLimit = v; tolerance = t }
+                    Toast.makeText(ctx, "Réglages enregistrés", Toast.LENGTH_SHORT).show()
                 }
             },
         ) { Text("Enregistrer") }
@@ -756,6 +1136,9 @@ private fun SettingsTab(vm: AppViewModel) {
                 }
             },
         ) { Text("Changer le code") }
+
+        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+        BackupSection(vm)
 
         HorizontalDivider(Modifier.padding(vertical = 8.dp))
         Text(

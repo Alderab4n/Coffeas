@@ -29,6 +29,8 @@ data class Product(
     val stock: Int? = null,
     /** Seuil d'alerte « à racheter ». */
     val lowStock: Int = 3,
+    /** Coût moyen pondéré d'une unité en stock (centimes). */
+    val avgCost: Long = 0,
 ) {
     val soldOut: Boolean get() = stock != null && stock <= 0
     val low: Boolean get() = stock != null && stock <= lowStock
@@ -113,7 +115,8 @@ object Kind {
     const val AJUST = "AJUST"
 }
 
-data class ProductStat(val name: String, val qty: Int, val total: Long)
+/** [cost] = coût des unités vendues (coût moyen au moment de la vente), null si inconnu. */
+data class ProductStat(val name: String, val qty: Int, val total: Long, val cost: Long? = null)
 
 data class Stats(
     val products: List<ProductStat>,
@@ -161,7 +164,81 @@ fun formatDate(ts: Long): String = synchronized(dateFormat) { dateFormat.format(
 
 fun txnLabel(t: Txn): String = when (t.kind) {
     Kind.CONSO -> "${t.qty} × ${t.productName ?: "?"}"
-    Kind.RECHARGE -> "Recharge" + (t.method?.let { " ($it)" } ?: "")
+    Kind.RECHARGE -> "Recharge" + (t.method?.takeIf { it != "Recharger" }?.let { " ($it)" } ?: "")
     Kind.AJUST -> "Correction de solde"
     else -> t.kind
+}
+
+/** Changement de prix de vente d'un produit ([oldPrice] null = création). */
+data class PriceChange(val productName: String, val oldPrice: Long?, val newPrice: Long, val ts: Long)
+
+/** Référence d'achat (ex. une variété de Nature Valley) avec son prix magasin, reliée à un produit vendu. */
+data class ProductRef(val id: Long, val productId: Long, val barcode: String?, val name: String, val cost: Long, val buyCount: Int = 0)
+
+/** Une ligne de consommation, pour les graphiques et le détail d'un produit. */
+data class ConsoPoint(val ts: Long, val qty: Int, val amount: Long, val cost: Long = 0)
+
+/** Ce qu'un collègue a pris d'un produit sur une période. */
+data class ClientProductStat(val clientName: String, val productName: String, val qty: Int, val total: Long)
+
+/** Ligne du rapport mensuel : ce qu'un collègue a versé et consommé sur la période, et son solde à la fin. */
+data class AccountLine(val name: String, val paid: Long, val consumed: Long, val balanceAtEnd: Long)
+
+/** Découvert sans limite. */
+const val NO_LIMIT = -1L
+
+/** Moyens de [Repository.addMoney]. */
+const val RECHARGE = "Recharger"
+const val CORRECTION = "Correction"
+
+/** Types de mouvements de la caisse d'espèces. */
+object Cash {
+    const val INITIAL = "Solde initial"
+    const val VERSEMENT = "Versement"
+    const val COURSES = "Courses"
+    const val REMBOURSEMENT = "Remboursement"
+    const val RECOMPTAGE = "Recomptage"
+}
+
+/** Mouvement de caisse ; pour un recomptage, [amount] = écart et [counted] = montant compté. */
+data class CashMove(
+    val id: Long, val kind: String, val amount: Long, val counted: Long?, val note: String?, val ts: Long, val cancelled: Boolean,
+)
+
+/** Ligne d'une session de courses : libellé du ticket, prix total de la ligne, quantité, référence associée. */
+data class CourseLine(val label: String, val price: Long, val qty: Int = 1, val refId: Long? = null)
+
+/** Libellé de ticket comparable d'une fois sur l'autre (majuscules, espaces simples). */
+fun normalizeLabel(s: String): String = s.trim().uppercase().replace(Regex("""\s+"""), " ")
+
+/** Hachage salé d'un code : « sel$sha256(sel:code) ». */
+fun newPinHash(pin: String): String {
+    val salt = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    return "$salt$" + sha256("$salt:$pin")
+}
+
+/** Vérifie un code ; accepte aussi l'ancien format sans sel (avant la v5). */
+fun pinMatches(stored: String, pin: String): Boolean {
+    val i = stored.indexOf('$')
+    return if (i < 0) stored == hashPin(pin) else stored.substring(i + 1) == sha256(stored.substring(0, i) + ":" + pin)
+}
+
+private fun sha256(s: String): String =
+    MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+
+/** Coût moyen pondéré après une entrée en stock : (stock × coût moyen + qté × prix) / (stock + qté). */
+fun weightedAverageCost(stock: Int, avgCost: Long, qty: Int, unitCost: Long): Long {
+    val base = stock.coerceAtLeast(0)
+    return if (base + qty <= 0) unitCost else (base * avgCost + qty * unitCost) / (base + qty)
+}
+
+/**
+ * Bénéfice d'une période. [sales] = ventes ; [cost] = coût moyen des unités vendues ;
+ * [salesWithoutCost] = ventes de produits sans coût connu (comptées sans coût) ;
+ * [inventoryLoss] = valeur des écarts d'inventaire au coût moyen (positif = disparu) ;
+ * [cashGap] = écarts de recomptage de la caisse (positif = trop en caisse).
+ */
+data class Profit(val sales: Long, val cost: Long, val salesWithoutCost: Long, val inventoryLoss: Long, val cashGap: Long) {
+    val margin: Long get() = sales - cost
+    val net: Long get() = margin - inventoryLoss + cashGap
 }

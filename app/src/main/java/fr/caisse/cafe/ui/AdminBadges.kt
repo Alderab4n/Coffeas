@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,7 +66,11 @@ import fr.caisse.cafe.data.plainMoney
 import fr.caisse.cafe.data.ruleDescription
 import kotlinx.coroutines.launch
 
-private val badgeEmojis = listOf("🏅", "🥇", "🥈", "🥉", "🏆", "⭐", "🔥", "💎", "👑", "🚀", "☕", "🍪", "🎖️", "❤️", "🦉", "🐝")
+private val badgeEmojis = listOf(
+    "🏅", "🥇", "🥈", "🥉", "🏆", "🎖️", "⭐", "🌟", "✨", "🔥", "💎", "👑", "🚀", "🎯", "🎉", "💯",
+    "☕", "🍵", "🍪", "🍩", "🥐", "🍫", "🧃", "💶", "💰", "❤️", "💪", "🧠", "⚡", "🌱", "🌙", "☀️",
+    "🦉", "🐝", "🐻", "🦊", "🐱", "🐶", "🐢", "🦄", "🐉", "🤖", "👻", "🥷", "🧙", "🦸",
+)
 
 @Composable
 fun BadgesTab(vm: AppViewModel) {
@@ -105,11 +108,9 @@ fun BadgesTab(vm: AppViewModel) {
                         Text("${ruleDescription(b, pName)} · ${counts[b.id] ?: 0} collègue(s)")
                     },
                     trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            FilledTonalButton(onClick = { assigning = b }) { Text("Attribuer") }
-                            IconButton(onClick = { editing = b }) { Icon(Icons.Default.Edit, contentDescription = "Modifier") }
-                        }
+                        FilledTonalButton(onClick = { assigning = b }) { Text("Attribuer") }
                     },
+                    modifier = Modifier.clickable(onClickLabel = "Modifier") { editing = b },
                 )
                 HorizontalDivider()
             }
@@ -183,6 +184,7 @@ private fun BadgeDialog(
                             TextButton(onClick = { emoji = e }, contentPadding = PaddingValues(4.dp)) { Text(e, fontSize = 24.sp) }
                         }
                     }
+                    OutlinedTextField(emoji, { emoji = it.take(4) }, label = { Text("Ou un autre emoji") }, singleLine = true)
                 }
                 OutlinedTextField(name, { name = it.take(30) }, label = { Text("Nom du badge") }, singleLine = true)
                 OutlinedTextField(description, { description = it.take(120) }, label = { Text("Description (facultatif)") })

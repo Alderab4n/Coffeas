@@ -1,0 +1,43 @@
+package fr.caisse.cafe
+
+import fr.caisse.cafe.data.CourseLine
+import fr.caisse.cafe.data.newPinHash
+import fr.caisse.cafe.data.pinMatches
+import fr.caisse.cafe.data.weightedAverageCost
+import fr.caisse.cafe.ui.parseTicket
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TicketParserTest {
+    @Test fun extraitArticlesEtIgnoreTotaux() {
+        val rows = listOf(
+            "CARREFOUR MARKET",
+            "NATURE VALLEY MIEL 2,49 €",
+            "2 x POWERADE 1,25 2,50",
+            "CACAHUETES 1.89 A",
+            "SOUS-TOTAL 6,88",
+            "TOTAL A PAYER 6,88 €",
+            "CB 6,88",
+        )
+        assertEquals(
+            listOf(CourseLine("NATURE VALLEY MIEL", 249, 1), CourseLine("POWERADE", 250, 2), CourseLine("CACAHUETES", 189, 1)),
+            parseTicket(rows),
+        )
+    }
+
+    @Test fun coutMoyenPondere() {
+        // 10 unités à 0,40 € en stock + 20 achetées à 0,55 € → 0,50 €
+        assertEquals(50L, weightedAverageCost(10, 40, 20, 55))
+        // stock vide ou négatif : le prix d'achat devient le coût moyen
+        assertEquals(55L, weightedAverageCost(-3, 40, 6, 55))
+    }
+
+    @Test fun codeSaleEtAncienFormat() {
+        val h = newPinHash("1234")
+        assertTrue(pinMatches(h, "1234"))
+        assertFalse(pinMatches(h, "0000"))
+        assertTrue(h != newPinHash("1234")) // sel différent à chaque fois
+    }
+}

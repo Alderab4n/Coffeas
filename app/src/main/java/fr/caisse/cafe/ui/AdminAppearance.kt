@@ -66,7 +66,8 @@ private val palette = listOf(
 private val logoEmojis = listOf("☕", "🍵", "🥤", "🍪", "🥐", "🏢", "⭐", "❤️", "🔥", "😀", "🐻", "🚀")
 
 @Composable
-fun AppearanceTab(vm: AppViewModel) {
+/** Section « Apparence », affichée en haut des Réglages. */
+fun AppearanceSection(vm: AppViewModel) {
     val current by vm.appearance.collectAsState()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -89,9 +90,10 @@ fun AppearanceTab(vm: AppViewModel) {
     )
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        Text("Apparence", style = MaterialTheme.typography.titleLarge)
         Text("Aperçu", style = MaterialTheme.typography.titleMedium)
         Box(Modifier.fillMaxWidth().height(140.dp).clip(RoundedCornerShape(16.dp))) {
             AppBackground(draft) {
