@@ -144,18 +144,31 @@ fun AppearanceSection(vm: AppViewModel) {
             }
         }
         when (bgMode) {
-            1 -> FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                palette.forEach { c ->
-                    Box(
-                        Modifier.size(44.dp).clip(CircleShape).background(Color(c))
-                            .border(
-                                if (c == bgColor) 3.dp else 1.dp,
-                                if (c == bgColor) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                CircleShape,
-                            )
-                            .clickable { bgColor = c },
-                    )
+            1 -> {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    palette.forEach { c ->
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape).background(Color(c))
+                                .border(
+                                    if (c == bgColor) 3.dp else 1.dp,
+                                    if (c == bgColor) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                    CircleShape,
+                                )
+                                .clickable { bgColor = c },
+                        )
+                    }
                 }
+                // Saisie libre en hexadécimal : la couleur s'applique dès que le code est complet.
+                var hex by remember(bgColor) { mutableStateOf(toHexColor(bgColor)) }
+                OutlinedTextField(
+                    hex,
+                    { s -> hex = s.take(7); parseHexColor(s)?.let { bgColor = it } },
+                    label = { Text("Code couleur (hexadécimal)") },
+                    supportingText = { Text("Exemple : #6F4E37") },
+                    isError = parseHexColor(hex) == null,
+                    leadingIcon = { Box(Modifier.size(24.dp).clip(CircleShape).background(Color(bgColor)).border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)) },
+                    singleLine = true,
+                )
             }
             2 -> ImagePicker(bgImage, { bgImage = it }, round = false, placeholder = "🖼️")
         }
@@ -181,3 +194,13 @@ fun AppearanceSection(vm: AppViewModel) {
         Spacer(Modifier.width(1.dp))
     }
 }
+
+/** « #6F4E37 », « 6f4e37 » ou « #ABC » → couleur ARGB opaque ; null si le code n'est pas valide. */
+fun parseHexColor(s: String): Long? {
+    var h = s.trim().removePrefix("#")
+    if (h.length == 3) h = h.map { "$it$it" }.joinToString("")
+    if (h.length != 6 || !h.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return null
+    return 0xFF000000L or h.toLong(16)
+}
+
+fun toHexColor(argb: Long): String = "#%06X".format(argb and 0xFFFFFFL)

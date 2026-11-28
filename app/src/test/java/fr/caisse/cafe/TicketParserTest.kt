@@ -4,6 +4,9 @@ import fr.caisse.cafe.data.CourseLine
 import fr.caisse.cafe.data.newPinHash
 import fr.caisse.cafe.data.pinMatches
 import fr.caisse.cafe.data.weightedAverageCost
+import fr.caisse.cafe.ui.parseHexColor
+import fr.caisse.cafe.ui.toHexColor
+import org.junit.Assert.assertNull
 import fr.caisse.cafe.ui.parseTicket
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +35,14 @@ class TicketParserTest {
         assertEquals(50L, weightedAverageCost(10, 40, 20, 55))
         // stock vide ou négatif : le prix d'achat devient le coût moyen
         assertEquals(55L, weightedAverageCost(-3, 40, 6, 55))
+    }
+
+    @Test fun couleurHexadecimale() {
+        assertEquals(0xFF6F4E37L, parseHexColor("#6F4E37"))
+        assertEquals(0xFFAABBCCL, parseHexColor("abc"))
+        assertNull(parseHexColor("#12345"))
+        assertNull(parseHexColor("#GGGGGG"))
+        assertEquals("#6F4E37", toHexColor(0xFF6F4E37L))
     }
 
     @Test fun codeSaleEtAncienFormat() {
