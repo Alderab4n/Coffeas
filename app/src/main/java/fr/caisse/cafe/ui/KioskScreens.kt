@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import fr.caisse.cafe.AppViewModel
 import fr.caisse.cafe.data.Appearance
+import fr.caisse.cafe.data.NO_LIMIT
 import fr.caisse.cafe.data.Badge
 import fr.caisse.cafe.data.BadgeProgress
 import fr.caisse.cafe.data.Client
@@ -211,8 +212,8 @@ fun OrderScreen(vm: AppViewModel, clientId: Long, onExit: () -> Unit) {
 
     val total = products.sumOf { (qty[it.id] ?: 0) * it.price }
     val after = client.balance - total
-    val canPay = total > 0 && after >= -limit
-    val panel: @Composable () -> Unit = { PersonalPanel(earned, progress, recent, products) }
+    val canPay = total > 0 && (limit == NO_LIMIT || after >= -limit)
+    val panel: @Composable () -> Unit = { PersonalPanel(client.balance, earned, progress, recent, products) }
     // Tablette en paysage : panneau à droite. Téléphone : panneau ouvert par un bouton.
     val wide = LocalConfiguration.current.screenWidthDp >= 720
 
@@ -260,8 +261,8 @@ fun OrderScreen(vm: AppViewModel, clientId: Long, onExit: () -> Unit) {
                             val warn = when {
                                 error != null -> error
                                 total > 0 && !canPay ->
-                                    if (limit == 0L) "Solde insuffisant — pensez à recharger"
-                                    else "Découvert maximum (${formatMoney(limit)}) dépassé"
+                                    if (limit == 0L) "Solde insuffisant : pensez à recharger"
+                                    else "Découvert maximum (−${formatMoney(limit)}) dépassé"
                                 else -> null
                             }
                             if (warn != null) Text(warn, color = MaterialTheme.colorScheme.error)
@@ -395,6 +396,7 @@ private fun ProductCard(p: Product, count: Int, onAdd: () -> Unit, onRemove: () 
 /** Panneau de droite : badges, progression et dernières consommations. */
 @Composable
 private fun PersonalPanel(
+    balance: Long,
     earned: List<EarnedBadge>,
     progress: List<BadgeProgress>,
     recent: List<Txn>,
@@ -406,6 +408,10 @@ private fun PersonalPanel(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
+        item {
+            Text("Mon solde", style = MaterialTheme.typography.titleMedium)
+            Text(formatMoney(balance), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = balanceColor(balance))
+        }
         item { Text("🏅 Mes badges", style = MaterialTheme.typography.titleMedium) }
         item {
             if (earned.isEmpty()) {
@@ -425,7 +431,7 @@ private fun PersonalPanel(
                             BadgeIcon(e.badge, 52.dp)
                             Text(
                                 e.badge.name, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
