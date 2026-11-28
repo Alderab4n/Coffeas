@@ -1,9 +1,10 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package fr.caisse.cafe.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -79,19 +80,20 @@ fun BadgesTab(vm: AppViewModel) {
     val clients by vm.clients.collectAsState()
     val version by vm.version.collectAsState()
     val scope = rememberCoroutineScope()
-    var counts by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+    var holders by remember { mutableStateOf<Map<Long, List<Long>>>(emptyMap()) }
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Badge?>(null) }
     var assigning by remember { mutableStateOf<Badge?>(null) }
 
-    LaunchedEffect(version) { counts = vm.read { badgeHolderCounts() } }
+    LaunchedEffect(version) { holders = vm.read { badgeHoldersAll() } }
+    fun holderClients(b: Badge): List<Client> = holders[b.id].orEmpty().mapNotNull { id -> clients.firstOrNull { it.id == id } }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp)) {
             item {
                 Text(
                     "Un badge automatique est gagné tout seul dès que la condition est remplie. " +
-                        "Vous pouvez aussi attribuer n'importe quel badge à la main. " +
+                        "Vous pouvez aussi attribuer un badge à la main, sauf les badges de champion (plus gros consommateur), qui sont uniquement automatiques. " +
                         "Les collègues voient leurs badges dans leur espace personnel.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -105,10 +107,15 @@ fun BadgesTab(vm: AppViewModel) {
                     leadingContent = { BadgeIcon(b, 44.dp) },
                     headlineContent = { Text(b.name) },
                     supportingContent = {
-                        Text("${ruleDescription(b, pName)} · ${counts[b.id] ?: 0} collègue(s)")
+                        val who = holderClients(b)
+                        Text(
+                            ruleDescription(b, pName) + " · " +
+                                if (Rule.isChampion(b.ruleType)) "détenteur : ${who.firstOrNull()?.name ?: "personne"}" else "${who.size} collègue(s)",
+                        )
                     },
                     trailingContent = {
-                        FilledTonalButton(onClick = { assigning = b }) { Text("Attribuer") }
+                        // Les badges de champion sont uniquement automatiques : pas d'attribution à la main.
+                        if (!Rule.isChampion(b.ruleType)) FilledTonalButton(onClick = { assigning = b }) { Text("Attribuer") }
                     },
                     modifier = Modifier.clickable(onClickLabel = "Modifier") { editing = b },
                 )
@@ -124,13 +131,13 @@ fun BadgesTab(vm: AppViewModel) {
     }
 
     if (creating) {
-        BadgeDialog(null, products, onDismiss = { creating = false }, onDelete = null) { b ->
+        BadgeDialog(null, products, emptyList(), onDismiss = { creating = false }, onDelete = null) { b ->
             scope.launch { vm.write { saveBadge(b) }; creating = false }
         }
     }
     editing?.let { e ->
         BadgeDialog(
-            e, products,
+            e, products, holderClients(e),
             onDismiss = { editing = null },
             onDelete = { scope.launch { vm.write { deleteBadge(e.id) }; editing = null } },
         ) { b -> scope.launch { vm.write { saveBadge(b) }; editing = null } }
@@ -142,6 +149,7 @@ fun BadgesTab(vm: AppViewModel) {
 private fun BadgeDialog(
     badge: Badge?,
     products: List<Product>,
+    holders: List<Client>,
     onDismiss: () -> Unit,
     onDelete: (() -> Unit)?,
     onSave: (Badge) -> Unit,
@@ -166,8 +174,8 @@ private fun BadgeDialog(
         else -> value.toLongOrNull()
     }
     val valid = name.isNotBlank() &&
-        (rule == Rule.MANUAL || (parsed != null && parsed > 0)) &&
-        (rule != Rule.PRODUCT_COUNT || productId != null)
+        (rule == Rule.MANUAL || Rule.isChampion(rule) || (parsed != null && parsed > 0)) &&
+        (!Rule.needsProduct(rule) || productId != null)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -189,6 +197,20 @@ private fun BadgeDialog(
                 OutlinedTextField(name, { name = it.take(30) }, label = { Text("Nom du badge") }, singleLine = true)
                 OutlinedTextField(description, { description = it.take(120) }, label = { Text("Description (facultatif)") })
 
+                if (badge != null) {
+                    Text("Détenteurs (${holders.size})", style = MaterialTheme.typography.titleSmall)
+                    if (holders.isEmpty()) Text("Personne pour l'instant.", style = MaterialTheme.typography.bodySmall)
+                    else FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        holders.forEach { c ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(c.name, c.image, 28.dp)
+                                Spacer(Modifier.width(6.dp))
+                                Text(c.name)
+                            }
+                        }
+                    }
+                }
+
                 Text("Condition", style = MaterialTheme.typography.titleSmall)
                 Rule.all.forEach { r ->
                     Row(
@@ -199,7 +221,7 @@ private fun BadgeDialog(
                         Text(Rule.labels[r] ?: r)
                     }
                 }
-                if (rule == Rule.PRODUCT_COUNT) {
+                if (Rule.needsProduct(rule)) {
                     Box {
                         OutlinedButton(onClick = { productMenu = true }) {
                             Text(products.firstOrNull { it.id == productId }?.name ?: "Choisir le produit")
@@ -219,6 +241,13 @@ private fun BadgeDialog(
                 when {
                     rule == Rule.MANUAL -> Text(
                         "Vous attribuerez ce badge vous-même avec le bouton « Attribuer ».",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Rule.isChampion(rule) -> Text(
+                        (if (rule == Rule.TOP_PRODUCT) "Revient à celui qui a pris le plus d'unités de ce produit"
+                        else "Revient à celui qui a le plus dépensé en consommations") +
+                            ", depuis le début. Un seul détenteur à la fois : le badge change de main automatiquement " +
+                            "quand quelqu'un le dépasse (en cas d'égalité, le détenteur le garde).",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Rule.isMoney(rule) -> MoneyField(value, { value = it }, "Montant à atteindre")
@@ -251,8 +280,8 @@ private fun BadgeDialog(
                         image = image,
                         description = description.trim(),
                         ruleType = rule,
-                        ruleValue = parsed ?: 0L,
-                        ruleProductId = if (rule == Rule.PRODUCT_COUNT) productId else null,
+                        ruleValue = if (Rule.isChampion(rule)) 0L else parsed ?: 0L,
+                        ruleProductId = if (Rule.needsProduct(rule)) productId else null,
                     )
                 )
             }) { Text("Enregistrer") }

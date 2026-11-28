@@ -369,8 +369,9 @@ class Repository(context: Context) {
     }
 
     /** Le compte disparaît de la tablette mais son historique est conservé. */
-    fun deactivateClient(id: Long) {
-        db.update("clients", ContentValues().apply { put("active", 0) }, "id=?", args(id))
+    fun deactivateClient(id: Long) = tx {
+        update("clients", ContentValues().apply { put("active", 0) }, "id=?", args(id))
+        updateChampions() // un compte supprimé ne peut plus être champion
     }
 
     /**
@@ -648,7 +649,8 @@ class Repository(context: Context) {
             execSQL("UPDATE products SET stock=stock-? WHERE id=? AND stock IS NOT NULL", arrayOf(q, p.id))
         }
         execSQL("UPDATE clients SET balance=balance-? WHERE id=?", arrayOf(total, clientId))
-        ConsumeResult.Ok(c.balance - total, evaluateIn(clientId))
+        val won = evaluateIn(clientId) + updateChampions().filter { it.first == clientId }.map { it.second }
+        ConsumeResult.Ok(c.balance - total, won)
     }
 
     /** Annule une opération : le solde (et le stock pour une consommation) est remis comme avant. */
@@ -666,6 +668,7 @@ class Repository(context: Context) {
         if (row.kind == Kind.CONSO && row.productId != null) {
             execSQL("UPDATE products SET stock=stock+? WHERE id=? AND stock IS NOT NULL", arrayOf(row.qty, row.productId))
         }
+        updateChampions()
         true
     }
 
@@ -691,6 +694,7 @@ class Repository(context: Context) {
         }
         if (b.id == 0L) insert("badges", null, v) else update("badges", v, "id=?", args(b.id))
         clients().forEach { evaluateIn(it.id) }
+        updateChampions()
     }
 
     fun deleteBadge(id: Long) = tx {
@@ -708,12 +712,16 @@ class Repository(context: Context) {
         db.rawQuery("SELECT client_id FROM client_badges WHERE badge_id=?", args(badgeId))
             .use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
 
-    /** Nombre de collègues (actifs) possédant chaque badge. */
-    fun badgeHolderCounts(): Map<Long, Int> =
+    /** Détenteurs (comptes actifs) de chaque badge, dans l'ordre d'obtention. */
+    fun badgeHoldersAll(): Map<Long, List<Long>> =
         db.rawQuery(
-            "SELECT cb.badge_id, COUNT(*) FROM client_badges cb JOIN clients c ON c.id=cb.client_id " +
-                "WHERE c.active=1 GROUP BY cb.badge_id", null
-        ).use { c -> buildMap { while (c.moveToNext()) put(c.getLong(0), c.getInt(1)) } }
+            "SELECT cb.badge_id, cb.client_id FROM client_badges cb JOIN clients c ON c.id=cb.client_id " +
+                "WHERE c.active=1 ORDER BY cb.ts, c.name COLLATE NOCASE", null
+        ).use { c ->
+            val m = LinkedHashMap<Long, MutableList<Long>>()
+            while (c.moveToNext()) m.getOrPut(c.getLong(0)) { mutableListOf() }.add(c.getLong(1))
+            m
+        }
 
     fun setAward(clientId: Long, badgeId: Long, awarded: Boolean) {
         if (awarded) {
@@ -756,6 +764,33 @@ class Repository(context: Context) {
                     put("client_id", clientId); put("badge_id", it.id); put("ts", now); put("manual", 0)
                 })
             }
+    }
+
+    /**
+     * Badges de champion : un seul détenteur, le premier du classement parmi les comptes actifs
+     * (unités du produit, ou montant consommé). Renvoie les badges qui viennent de changer de main (nouveau détenteur → badge).
+     */
+    private fun SQLiteDatabase.updateChampions(): List<Pair<Long, Badge>> {
+        val now = System.currentTimeMillis()
+        return badges().filter { Rule.isChampion(it.ruleType) }.mapNotNull { b ->
+            val perProduct = b.ruleType == Rule.TOP_PRODUCT
+            val scores = rawQuery(
+                "SELECT t.client_id, ${if (perProduct) "SUM(t.qty)" else "SUM(-t.amount)"} FROM txns t JOIN clients c ON c.id=t.client_id " +
+                    "WHERE t.kind=? AND t.cancelled=0 AND c.active=1" + (if (perProduct) " AND t.product_id=?" else "") + " GROUP BY t.client_id",
+                if (perProduct) args(Kind.CONSO, b.ruleProductId ?: -1) else args(Kind.CONSO)
+            ).use { c -> buildMap { while (c.moveToNext()) put(c.getLong(0), c.getLong(1)) } }
+            val holders = rawQuery("SELECT client_id FROM client_badges WHERE badge_id=?", args(b.id))
+                .use { c -> buildSet { while (c.moveToNext()) add(c.getLong(0)) } }
+            val current = holders.firstOrNull { it in scores }
+            val winner = championOf(scores, current)
+            if (holders == setOfNotNull(winner)) return@mapNotNull null
+            delete("client_badges", "badge_id=?", args(b.id))
+            if (winner == null) return@mapNotNull null
+            insert("client_badges", null, ContentValues().apply {
+                put("client_id", winner); put("badge_id", b.id); put("ts", now); put("manual", 0)
+            })
+            if (winner != current) winner to b else null
+        }
     }
 
     /** Progression vers les badges automatiques pas encore gagnés. */

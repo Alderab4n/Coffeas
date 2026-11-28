@@ -4,6 +4,7 @@ import fr.caisse.cafe.data.CourseLine
 import fr.caisse.cafe.data.newPinHash
 import fr.caisse.cafe.data.pinMatches
 import fr.caisse.cafe.data.weightedAverageCost
+import fr.caisse.cafe.data.championOf
 import fr.caisse.cafe.ui.parseHexColor
 import fr.caisse.cafe.ui.toHexColor
 import org.junit.Assert.assertNull
@@ -43,6 +44,14 @@ class TicketParserTest {
         assertNull(parseHexColor("#12345"))
         assertNull(parseHexColor("#GGGGGG"))
         assertEquals("#6F4E37", toHexColor(0xFF6F4E37L))
+    }
+
+    @Test fun badgeDeChampion() {
+        val scores = mapOf(1L to 10L, 2L to 12L, 3L to 12L)
+        assertEquals(2L, championOf(scores, null))      // premier du classement
+        assertEquals(3L, championOf(scores, 3L))        // égalité : le détenteur garde le badge
+        assertEquals(2L, championOf(scores, 1L))        // dépassé : le badge change de main
+        assertNull(championOf(mapOf(1L to 0L), null))   // personne n'a consommé
     }
 
     @Test fun codeSaleEtAncienFormat() {

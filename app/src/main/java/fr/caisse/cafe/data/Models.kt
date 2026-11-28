@@ -45,17 +45,26 @@ object Rule {
     const val PRODUCT_COUNT = "PRODUCT_COUNT"
     const val SPENT = "SPENT"
     const val RECHARGED = "RECHARGED"
+    /** Un seul détenteur : celui qui a pris le plus d'unités d'un produit. */
+    const val TOP_PRODUCT = "TOP_PRODUCT"
+    /** Un seul détenteur : celui qui a le plus dépensé en consommations. */
+    const val TOP_SPENDER = "TOP_SPENDER"
 
-    val all = listOf(MANUAL, CONSO_COUNT, PRODUCT_COUNT, SPENT, RECHARGED)
+    val all = listOf(MANUAL, CONSO_COUNT, PRODUCT_COUNT, SPENT, RECHARGED, TOP_PRODUCT, TOP_SPENDER)
     val labels = mapOf(
         MANUAL to "Attribué à la main",
         CONSO_COUNT to "Nombre de consommations",
         PRODUCT_COUNT to "Nombre d'un produit précis",
         SPENT to "Montant dépensé",
         RECHARGED to "Montant rechargé",
+        TOP_PRODUCT to "Plus gros consommateur d'un produit",
+        TOP_SPENDER to "Plus gros consommateur de la popote",
     )
 
     fun isMoney(type: String) = type == SPENT || type == RECHARGED
+    /** Badge de champion : pas de seuil, il passe automatiquement au premier du classement. */
+    fun isChampion(type: String) = type == TOP_PRODUCT || type == TOP_SPENDER
+    fun needsProduct(type: String) = type == PRODUCT_COUNT || type == TOP_PRODUCT
 }
 
 data class Badge(
@@ -90,6 +99,8 @@ fun ruleDescription(b: Badge, productName: String? = null): String = when (b.rul
     Rule.PRODUCT_COUNT -> "Prendre ${b.ruleValue} × ${productName ?: "produit"}"
     Rule.SPENT -> "Dépenser ${formatMoney(b.ruleValue)}"
     Rule.RECHARGED -> "Recharger ${formatMoney(b.ruleValue)} au total"
+    Rule.TOP_PRODUCT -> "Être celui qui a pris le plus de ${productName ?: "ce produit"}"
+    Rule.TOP_SPENDER -> "Être celui qui consomme le plus à la popote"
     else -> "Attribué par l'administrateur"
 }
 
@@ -241,4 +252,14 @@ fun weightedAverageCost(stock: Int, avgCost: Long, qty: Int, unitCost: Long): Lo
 data class Profit(val sales: Long, val cost: Long, val salesWithoutCost: Long, val inventoryLoss: Long, val cashGap: Long) {
     val margin: Long get() = sales - cost
     val net: Long get() = margin - inventoryLoss + cashGap
+}
+
+/**
+ * Détenteur d'un badge de champion : le premier du classement [scores] (compte → score).
+ * Le détenteur actuel [current] garde le badge en cas d'égalité ; personne si aucun score positif.
+ */
+fun championOf(scores: Map<Long, Long>, current: Long?): Long? {
+    val leader = scores.filterValues { it > 0 }.entries.sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenBy { it.key }).firstOrNull()
+        ?: return null
+    return if (current != null && (scores[current] ?: 0) >= leader.value) current else leader.key
 }
