@@ -33,6 +33,13 @@ Dans la fiche d'un compte ou d'un produit : **Choisir une photo** ouvre la galer
 Données stockées localement sur la tablette (SQLite), aucune connexion Internet nécessaire.
 Pensez à exporter l'historique de temps en temps comme sauvegarde.
 
+## Installer sur la tablette
+
+Chaque push sur `main` compile automatiquement l'APK (GitHub Actions) et le publie dans la release **latest** :
+sur la tablette, ouvrez la page *Releases* du dépôt GitHub, téléchargez **CaisseCafe.apk**, ouvrez-le
+et autorisez l'installation depuis cette source. Les mises à jour s'installent par-dessus sans perdre les données
+(clé de signature fixe `app/caisse.keystore`).
+
 ## Compiler
 
 Le plus simple : ouvrir ce dossier `CaisseCafe` dans **Android Studio**, puis *Build › Build APK(s)*.
