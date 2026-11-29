@@ -16,9 +16,24 @@ android {
         versionName = "1.0"
     }
 
+    // Clé de signature fixe : chaque nouvelle version s'installe par-dessus
+    // l'ancienne sans effacer les données de la caisse.
+    signingConfigs {
+        create("caisse") {
+            storeFile = file("caisse.keystore")
+            storePassword = "android"
+            keyAlias = "caisse"
+            keyPassword = "android"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("caisse")
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("caisse")
         }
     }
     compileOptions {
