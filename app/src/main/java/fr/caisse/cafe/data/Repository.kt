@@ -15,7 +15,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 private const val DB_NAME = "caisse.db"
-private const val DB_VERSION = 5
+private const val DB_VERSION = 6
 
 private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -61,13 +61,17 @@ private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         createV3Tables(db)
         upgradeTo4(db)
         upgradeTo5(db)
+        upgradeTo6(db)
 
+        // Produits de base de la popote (prix de l'ancien Excel ; café à ajuster dans l'onglet Prix).
         listOf(
+            Triple("Powerade", 150L, "🥤"),
+            Triple("Coca Zero", 100L, "🥫"),
+            Triple("Red Bull", 200L, "🐂"),
+            Triple("Cacahuètes", 150L, "🥜"),
             Triple("Café", 50L, "☕"),
-            Triple("Thé", 50L, "🍵"),
-            Triple("Chocolat chaud", 80L, "🍫"),
-            Triple("Boisson fraîche", 100L, "🥤"),
-            Triple("Snack", 100L, "🍪"),
+            Triple("Barre de protéines", 100L, "💪"),
+            Triple("Kinder Bueno", 100L, "🧇"),
         ).forEachIndexed { i, (name, price, emoji) ->
             db.insert("products", null, ContentValues().apply {
                 put("name", name); put("price", price); put("emoji", emoji); put("position", i)
@@ -120,6 +124,20 @@ private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         }
         if (oldVersion < 4) upgradeTo4(db)
         if (oldVersion < 5) upgradeTo5(db)
+        if (oldVersion < 6) upgradeTo6(db)
+    }
+
+    /** v6 : journal de toutes les actions (qui, quoi, quand). */
+    private fun upgradeTo6(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE journal(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts INTEGER NOT NULL,
+                actor TEXT NOT NULL,
+                action TEXT NOT NULL,
+                details TEXT NOT NULL DEFAULT '')"""
+        )
+        db.execSQL("CREATE INDEX idx_journal_ts ON journal(ts)")
     }
 
     /** v5 : coût moyen pondéré, coût mémorisé à la vente, caisse d'espèces, libellés de ticket appris. */
@@ -186,6 +204,7 @@ class Repository(context: Context) {
     fun exportBackup(outDir: File): File {
         outDir.mkdirs()
         val f = File(outDir, "sauvegarde-caisse-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.FRANCE).format(Date()) + ".zip")
+        db.log(ADMIN, "Sauvegarde exportée", f.name) // avant la copie, pour figurer dans la sauvegarde
         ZipOutputStream(f.outputStream()).use { zip ->
             zip.putNextEntry(ZipEntry(DB_NAME))
             dbFile.inputStream().use { it.copyTo(zip) }
@@ -236,6 +255,7 @@ class Repository(context: Context) {
             imagesDir.mkdirs()
             // shortcut: les chemins des photos sont absolus ; identiques tant que l'app garde le même identifiant (fr.caisse.cafe).
             File(tmp, "images").listFiles()?.forEach { it.copyTo(File(imagesDir, it.name), overwrite = true) }
+            db.log(ADMIN, "Sauvegarde importée")
             return null
         } catch (e: Exception) {
             return "Import impossible : ${e.message}"
@@ -276,26 +296,107 @@ class Repository(context: Context) {
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    // ---------- Journal des actions ----------
+
+    private fun SQLiteDatabase.log(actor: String, action: String, details: String = "") {
+        insert("journal", null, ContentValues().apply {
+            put("ts", System.currentTimeMillis()); put("actor", actor); put("action", action); put("details", details)
+        })
+    }
+
+    /** Ajoute une ligne au journal (pour les actions faites hors du Repository, par exemple un export). */
+    fun log(actor: String, action: String, details: String = "") = db.log(actor, action, details)
+
+    /** Journal entre [from] et [to], du plus récent au plus ancien. */
+    fun journal(from: Long = 0L, to: Long = Long.MAX_VALUE, limit: Int = 5000): List<LogEntry> =
+        db.rawQuery("SELECT id,ts,actor,action,details FROM journal WHERE ts>=? AND ts<? ORDER BY ts DESC, id DESC LIMIT $limit", args(from, to))
+            .use { c -> buildList { while (c.moveToNext()) add(LogEntry(c.getLong(0), c.getLong(1), c.getString(2), c.getString(3), c.getString(4))) } }
+
+    private fun SQLiteDatabase.productName(id: Long): String =
+        rawQuery("SELECT name FROM products WHERE id=?", args(id)).use { if (it.moveToFirst()) it.getString(0) else "?" }
+
     /** Découvert autorisé en centimes (5 € par défaut) ; [NO_LIMIT] = sans limite. */
     var overdraftLimit: Long
         get() = setting("overdraft_limit", "500").toLongOrNull() ?: 500L
-        set(v) = setSetting("overdraft_limit", (if (v < 0) NO_LIMIT else v).toString())
+        set(v) {
+            setSetting("overdraft_limit", (if (v < 0) NO_LIMIT else v).toString())
+            db.log(ADMIN, "Découvert modifié", if (v < 0) "sans limite" else "jusqu'à −${formatMoney(v)}")
+        }
 
     /** Tolérance d'écart en centimes (2 € par défaut) : recomptage de la caisse et contrôle du frigo. */
     var tolerance: Long
         get() = setting("tolerance", "200").toLongOrNull() ?: 200L
-        set(v) = setSetting("tolerance", v.coerceAtLeast(0).toString())
+        set(v) {
+            setSetting("tolerance", v.coerceAtLeast(0).toString())
+            db.log(ADMIN, "Tolérance d'écart modifiée", formatMoney(v.coerceAtLeast(0)))
+        }
 
     private fun adminHash() = setting("admin_pin", "")
     fun checkAdminPin(pin: String): Boolean {
         val h = adminHash()
         if (h.isEmpty()) return pin == DEFAULT_ADMIN_PIN
         if (!pinMatches(h, pin)) return false
-        if ('$' !in h) setAdminPin(pin) // ancien code sans sel : re-haché avec un sel
+        if ('$' !in h) setSetting("admin_pin", newPinHash(pin)) // ancien code sans sel : re-haché avec un sel
         return true
     }
-    fun setAdminPin(pin: String) = setSetting("admin_pin", newPinHash(pin))
+    fun setAdminPin(pin: String) {
+        setSetting("admin_pin", newPinHash(pin))
+        db.log(ADMIN, "Code administrateur modifié")
+    }
     fun isDefaultAdminPin() = checkAdminPin(DEFAULT_ADMIN_PIN)
+
+    // ---------- Saisie des codes : essais et blocage ----------
+
+    private fun pinState(target: String) = PinState.decode(setting("pin_lock_$target", ""))
+
+    /** État de [target] à l'ouverture du pavé : bloqué complètement, bloqué temporairement, ou null. */
+    fun pinStatus(target: String): PinCheck? {
+        val s = pinState(target)
+        return when {
+            s.blocked -> PinCheck.Blocked
+            s.lockedUntil > System.currentTimeMillis() -> PinCheck.Locked(s.lockedUntil)
+            else -> null
+        }
+    }
+
+    private fun attempt(target: String, who: String, canBlock: Boolean, check: () -> Boolean): PinCheck {
+        val now = System.currentTimeMillis()
+        val before = pinState(target)
+        val (next, result) = pinAttempt(before, now, canBlock, check)
+        setSetting("pin_lock_$target", next.encode())
+        when {
+            result == PinCheck.Ok -> db.log(who, "Connexion")
+            result is PinCheck.Wrong -> db.log(who, "Code faux", "encore ${result.attemptsLeft} essai(s) avant blocage")
+            before.blocked -> db.log(who, "Code saisi alors que le compte est bloqué")
+            result == PinCheck.Blocked -> db.log(who, "Compte bloqué", "$PIN_FAILS_BEFORE_BLOCK codes faux à la suite : déblocage par l'administrateur")
+            now < before.lockedUntil -> db.log(who, "Code saisi pendant le blocage")
+            result is PinCheck.Locked -> db.log(who, "Bloqué ${formatDuration(result.until - now)}", "${next.fails} codes faux à la suite")
+        }
+        return result
+    }
+
+    /**
+     * Code d'un compte : blocage de 30 s tous les [MAX_PIN_FAILS] codes faux, blocage complet au bout de
+     * [PIN_FAILS_BEFORE_BLOCK] (enregistré : il tient même si on ferme le pavé ou relance l'app).
+     */
+    fun tryClientPin(id: Long, pin: String): PinCheck {
+        val name = db.rawQuery("SELECT name FROM clients WHERE id=?", args(id)).use { if (it.moveToFirst()) it.getString(0) else "?" }
+        return attempt("client:$id", name, canBlock = true) { checkClientPin(id, pin) }
+    }
+
+    /** Code admin : blocages de 30 s seulement (un blocage complet ne pourrait être levé par personne). */
+    fun tryAdminPin(pin: String): PinCheck = attempt("admin", ADMIN, canBlock = false) { checkAdminPin(pin) }
+
+    /** Comptes bloqués complètement (à débloquer par l'administrateur). */
+    fun blockedClients(): Set<Long> =
+        db.rawQuery("SELECT key, value FROM settings WHERE key LIKE 'pin_lock_client:%'", null).use { c ->
+            buildSet { while (c.moveToNext()) if (PinState.decode(c.getString(1)).blocked) c.getString(0).substringAfter(':').toLongOrNull()?.let(::add) }
+        }
+
+    fun unblockClient(id: Long) = tx {
+        setSetting("pin_lock_client:$id", PinState().encode())
+        log(ADMIN, "Compte débloqué", client(id)?.name ?: "?")
+    }
 
     fun appearance(): Appearance {
         val d = Appearance()
@@ -314,6 +415,7 @@ class Repository(context: Context) {
         setSetting("icon_image", a.iconImage ?: "")
         setSetting("bg_color", a.bgColor?.toString() ?: "")
         setSetting("bg_image", a.bgImage ?: "")
+        log(ADMIN, "Apparence modifiée", a.name)
     }
 
     // ---------- Comptes ----------
@@ -330,10 +432,12 @@ class Repository(context: Context) {
     /** Ordre d'affichage choisi par l'admin (invisible pour les collègues). */
     fun setClientOrder(ids: List<Long>) = tx {
         ids.forEachIndexed { i, id -> execSQL("UPDATE clients SET position=? WHERE id=?", arrayOf(i, id)) }
+        log(ADMIN, "Ordre des comptes modifié")
     }
 
     fun setProductOrder(ids: List<Long>) = tx {
         ids.forEachIndexed { i, id -> execSQL("UPDATE products SET position=? WHERE id=?", arrayOf(i, id)) }
+        log(ADMIN, "Ordre des produits modifié")
     }
 
     private fun SQLiteDatabase.client(id: Long): Client? =
@@ -355,23 +459,44 @@ class Repository(context: Context) {
             put("name", name); put("pin_hash", newPinHash(pin)); put("balance", 0); put("image", image)
             put("position", scalar("SELECT COALESCE(MAX(position),0)+1 FROM clients"))
         })
+        log(ADMIN, "Compte créé", name)
         if (initialBalance != 0L) moveMoney(id, initialBalance, "Solde initial", null)
         evaluateIn(id)
         id
     }
 
-    fun updateClient(id: Long, name: String, newPin: String?, image: String?) {
-        db.update("clients", ContentValues().apply {
+    fun updateClient(id: Long, name: String, newPin: String?, image: String?) = tx {
+        update("clients", ContentValues().apply {
             put("name", name)
             put("image", image)
             if (newPin != null) put("pin_hash", newPinHash(newPin))
         }, "id=?", args(id))
+        log(ADMIN, "Compte modifié", name + if (newPin != null) " (nouveau code)" else "")
     }
 
     /** Le compte disparaît de la tablette mais son historique est conservé. */
     fun deactivateClient(id: Long) = tx {
         update("clients", ContentValues().apply { put("active", 0) }, "id=?", args(id))
+        log(ADMIN, "Compte désactivé", client(id)?.name ?: "?")
         updateChampions() // un compte supprimé ne peut plus être champion
+    }
+
+    /** Motif pour lequel le compte ne peut pas être supprimé (il a des opérations, hors solde de départ), ou null. */
+    fun clientDeleteBlocker(id: Long): String? =
+        if (db.scalar("SELECT COUNT(*) FROM txns WHERE client_id=? AND NOT (kind=? AND method='Solde initial')", id, Kind.RECHARGE) > 0)
+            "il a déjà des opérations (achats, recharges ou corrections)" else null
+
+    /** Suppression définitive d'un compte créé par erreur, seulement s'il n'a aucune opération. */
+    fun deleteClient(id: Long): Boolean = tx {
+        if (clientDeleteBlocker(id) != null) return@tx false
+        val name = client(id)?.name ?: "?"
+        delete("txns", "client_id=?", args(id)) // seulement le solde de départ
+        delete("client_badges", "client_id=?", args(id))
+        delete("clients", "id=?", args(id))
+        delete("settings", "key=?", args("pin_lock_client:$id"))
+        log(ADMIN, "Compte supprimé", name)
+        updateChampions()
+        true
     }
 
     /**
@@ -396,6 +521,7 @@ class Repository(context: Context) {
         })
         execSQL("UPDATE clients SET balance=balance+? WHERE id=?", arrayOf(amount, clientId))
         if (method == RECHARGE) insertCash(Cash.VERSEMENT, amount, c.name, txnId)
+        log(ADMIN, if (method == RECHARGE) "Recharge" else method, "${c.name} : ${formatSigned(amount)}" + (note?.let { " ($it)" } ?: ""))
     }
 
     // ---------- Caisse d'espèces ----------
@@ -409,7 +535,10 @@ class Repository(context: Context) {
     }
 
     /** Solde initial, courses saisies à la main (montant négatif) ou remboursement (négatif). */
-    fun addCash(kind: String, amount: Long, note: String?) = tx { insertCash(kind, amount, note) }
+    fun addCash(kind: String, amount: Long, note: String?) = tx {
+        insertCash(kind, amount, note)
+        log(ADMIN, "Caisse : $kind", formatSigned(amount) + (note?.let { " ($it)" } ?: ""))
+    }
 
     /** Solde théorique de la caisse avant [to] (un recomptage le recale sur le montant compté). */
     fun cashBalance(to: Long = Long.MAX_VALUE): Long =
@@ -419,6 +548,7 @@ class Repository(context: Context) {
     fun recount(counted: Long, note: String?): Long = tx {
         val gap = counted - scalar("SELECT SUM(amount) FROM cash_moves WHERE cancelled=0")
         insertCash(Cash.RECOMPTAGE, gap, note, counted = counted)
+        log(ADMIN, "Recomptage de la caisse", "${formatMoney(counted)} comptés, écart ${formatSigned(gap)}")
         gap
     }
 
@@ -470,7 +600,38 @@ class Repository(context: Context) {
             put("product_id", pid); put("product_name", name); if (old == null) putNull("old_price") else put("old_price", old)
             put("new_price", price); put("ts", System.currentTimeMillis())
         })
+        log(
+            ADMIN, if (old == null) "Produit créé" else "Produit modifié",
+            name + when {
+                old == null -> " (${formatMoney(price)})"
+                old != price -> " : prix ${formatMoney(old)} → ${formatMoney(price)}"
+                else -> ""
+            } + if (!active) " · masqué" else "",
+        )
         pid
+    }
+
+    /** Motif pour lequel le produit ne peut pas être supprimé (déjà vendu, mouvements de stock, badge), ou null. */
+    fun productDeleteBlocker(id: Long): String? {
+        if (db.scalar("SELECT COUNT(*) FROM txns WHERE product_id=?", id) > 0) return "il a déjà été vendu"
+        if (db.scalar("SELECT COUNT(*) FROM stock_moves WHERE product_id=? AND reason<>'Stock initial'", id) > 0)
+            return "il a déjà eu des mouvements de stock (courses, réappro ou inventaire)"
+        val badge = db.rawQuery("SELECT name FROM badges WHERE rule_product_id=? LIMIT 1", args(id)).use { if (it.moveToFirst()) it.getString(0) else null }
+        if (badge != null) return "il est utilisé par le badge « $badge »"
+        return null
+    }
+
+    /** Suppression définitive d'un produit créé par erreur, seulement s'il n'a eu aucune opération. */
+    fun deleteProduct(id: Long): Boolean = tx {
+        if (productDeleteBlocker(id) != null) return@tx false
+        val name = productName(id)
+        execSQL("DELETE FROM ticket_labels WHERE ref_id IN (SELECT id FROM product_refs WHERE product_id=?)", arrayOf(id))
+        delete("product_refs", "product_id=?", args(id))
+        delete("stock_moves", "product_id=?", args(id)) // seulement le stock initial
+        delete("price_history", "product_id=?", args(id))
+        delete("products", "id=?", args(id))
+        log(ADMIN, "Produit supprimé", name)
+        true
     }
 
     private fun Cursor.toPriceChange() = PriceChange(getString(0), if (isNull(1)) null else getLong(1), getLong(2), getLong(3))
@@ -506,41 +667,38 @@ class Repository(context: Context) {
         db.rawQuery("SELECT $refCols FROM product_refs WHERE barcode=? LIMIT 1", args(code))
             .use { if (it.moveToFirst()) it.toRef() else null }
 
-    /** Référence déjà associée à ce libellé de ticket, s'il a été vu lors de courses précédentes. */
-    fun refForLabel(label: String): Long? =
-        db.rawQuery("SELECT ref_id FROM ticket_labels WHERE label=?", args(normalizeLabel(label)))
-            .use { if (it.moveToFirst()) it.getLong(0) else null }
-
     /** Crée ou modifie une référence ; renvoie son id. */
-    fun saveRef(r: ProductRef): Long {
+    fun saveRef(r: ProductRef): Long = tx {
         val v = ContentValues().apply {
             put("product_id", r.productId); put("barcode", r.barcode?.ifBlank { null }); put("name", r.name); put("cost", r.cost)
         }
-        return if (r.id == 0L) db.insert("product_refs", null, v) else { db.update("product_refs", v, "id=?", args(r.id)); r.id }
+        val id = if (r.id == 0L) insert("product_refs", null, v) else { update("product_refs", v, "id=?", args(r.id)); r.id }
+        log(ADMIN, if (r.id == 0L) "Référence créée" else "Référence modifiée", "${r.name} → ${productName(r.productId)}")
+        id
     }
 
     fun deleteRef(id: Long) = tx {
+        val name = rawQuery("SELECT name FROM product_refs WHERE id=?", args(id)).use { if (it.moveToFirst()) it.getString(0) else "?" }
         delete("ticket_labels", "ref_id=?", args(id))
         delete("product_refs", "id=?", args(id))
+        log(ADMIN, "Référence supprimée", name)
     }
 
     /**
-     * Valide une session de courses : stock incrémenté au coût moyen pondéré, dernier prix d'achat des
-     * références mis à jour, libellés du ticket mémorisés, et dépense « Courses » sortie de la caisse ([total]).
+     * Valide une course : stock incrémenté au coût moyen pondéré, dernier prix d'achat des références
+     * mis à jour, et sortie « Courses » de la caisse (somme des lignes). Renvoie le total.
      */
-    fun commitCourses(lines: List<CourseLine>, total: Long) = tx {
+    fun commitCourses(lines: List<CourseLine>): Long = tx {
+        var total = 0L
         for (l in lines) {
-            val refId = l.refId ?: continue
-            val ref = rawQuery("SELECT $refCols FROM product_refs WHERE id=?", args(refId)).use { if (it.moveToFirst()) it.toRef() else null } ?: continue
-            val unit = if (l.qty > 0) l.price / l.qty else l.price
-            addStock(ref.productId, l.qty, "Courses : ${ref.name}", unit)
-            execSQL("UPDATE product_refs SET cost=?, buy_count=buy_count+? WHERE id=?", arrayOf(unit, l.qty, refId))
-            val label = normalizeLabel(l.label)
-            if (label.isNotEmpty()) insertWithOnConflict("ticket_labels", null, ContentValues().apply {
-                put("label", label); put("ref_id", refId)
-            }, SQLiteDatabase.CONFLICT_REPLACE)
+            total += l.unitPrice * l.qty
+            val ref = l.refId?.let { id -> rawQuery("SELECT $refCols FROM product_refs WHERE id=?", args(id)).use { if (it.moveToFirst()) it.toRef() else null } }
+            addStock(l.productId, l.qty, "Courses : " + (ref?.name ?: productName(l.productId)), l.unitPrice)
+            if (ref != null) execSQL("UPDATE product_refs SET cost=?, buy_count=buy_count+? WHERE id=?", arrayOf(l.unitPrice, l.qty, ref.id))
         }
         if (total != 0L) insertCash(Cash.COURSES, -total, "Courses (${lines.size} ligne(s))")
+        log(ADMIN, "Courses validées", lines.joinToString(", ") { "${it.qty} × ${productName(it.productId)}" } + " · ${formatMoney(total)}")
+        total
     }
 
     private fun SQLiteDatabase.logStock(productId: Long, delta: Int, reason: String, unitCost: Long? = null) {
@@ -574,7 +732,10 @@ class Repository(context: Context) {
     }
 
     /** Réappro manuel (sans prix : le coût moyen ne change pas). */
-    fun restock(productId: Long, qty: Int) = tx { addStock(productId, qty, "Réappro manuel", null) }
+    fun restock(productId: Long, qty: Int) = tx {
+        addStock(productId, qty, "Réappro manuel", null)
+        log(ADMIN, "Réappro manuel", "+$qty ${productName(productId)}")
+    }
 
     /**
      * Inventaire : [counted] = quantité comptée par produit. Renvoie les écarts (compté − théorique)
@@ -582,7 +743,7 @@ class Repository(context: Context) {
      */
     fun inventory(counted: Map<Long, Int>): List<StockMove> = tx {
         val now = System.currentTimeMillis()
-        counted.mapNotNull { (pid, value) ->
+        val gaps = counted.mapNotNull { (pid, value) ->
             val (old, name) = rawQuery("SELECT stock, name FROM products WHERE id=?", args(pid)).use {
                 if (it.moveToFirst() && !it.isNull(0)) it.getInt(0) to it.getString(1) else null
             } ?: return@mapNotNull null
@@ -591,6 +752,8 @@ class Repository(context: Context) {
             logStock(pid, value - old, "Inventaire")
             StockMove(0, name, value - old, "Inventaire", now)
         }
+        log(ADMIN, "Inventaire", if (gaps.isEmpty()) "aucun écart" else gaps.joinToString(", ") { "${it.productName} ${if (it.delta > 0) "+" else ""}${it.delta}" })
+        gaps
     }
 
     /** Fixe le stock exact (inventaire). [value] null = ne plus suivre le stock. */
@@ -604,6 +767,10 @@ class Repository(context: Context) {
         }, "id=?", args(productId))
         // Activer le suivi n'est pas un écart d'inventaire : la quantité de départ est un « Stock initial ».
         if (value != null && value != old) logStock(productId, value - (old ?: 0), if (old == null) "Stock initial" else "Inventaire")
+        if (value != old) log(
+            ADMIN, "Stock réglé",
+            productName(productId) + " : " + when { value == null -> "suivi arrêté"; old == null -> "suivi activé, $value"; else -> "$old → $value" },
+        )
     }
 
     fun stockMoves(limit: Int = 50, from: Long = 0L, to: Long = Long.MAX_VALUE): List<StockMove> =
@@ -649,7 +816,9 @@ class Repository(context: Context) {
             execSQL("UPDATE products SET stock=stock-? WHERE id=? AND stock IS NOT NULL", arrayOf(q, p.id))
         }
         execSQL("UPDATE clients SET balance=balance-? WHERE id=?", arrayOf(total, clientId))
+        log(c.name, "Achat", lines.joinToString(", ") { (p, q) -> "$q × ${p.name}" } + " · ${formatMoney(total)}")
         val won = evaluateIn(clientId) + updateChampions().filter { it.first == clientId }.map { it.second }
+        won.forEach { log(c.name, "Badge gagné", it.name) }
         ConsumeResult.Ok(c.balance - total, won)
     }
 
@@ -668,6 +837,8 @@ class Repository(context: Context) {
         if (row.kind == Kind.CONSO && row.productId != null) {
             execSQL("UPDATE products SET stock=stock+? WHERE id=? AND stock IS NOT NULL", arrayOf(row.qty, row.productId))
         }
+        val who = client(row.clientId)?.name ?: "?"
+        log(ADMIN, "Opération annulée", "$who : " + (if (row.kind == Kind.CONSO) "${row.qty} × ${row.productId?.let { productName(it) } ?: "?"}, " else "") + formatSigned(row.amount))
         updateChampions()
         true
     }
@@ -693,13 +864,16 @@ class Repository(context: Context) {
             if (b.ruleProductId == null) putNull("rule_product_id") else put("rule_product_id", b.ruleProductId)
         }
         if (b.id == 0L) insert("badges", null, v) else update("badges", v, "id=?", args(b.id))
+        log(ADMIN, if (b.id == 0L) "Badge créé" else "Badge modifié", b.name)
         clients().forEach { evaluateIn(it.id) }
         updateChampions()
     }
 
     fun deleteBadge(id: Long) = tx {
+        val name = rawQuery("SELECT name FROM badges WHERE id=?", args(id)).use { if (it.moveToFirst()) it.getString(0) else "?" }
         delete("client_badges", "badge_id=?", args(id))
         delete("badges", "id=?", args(id))
+        log(ADMIN, "Badge supprimé", name)
     }
 
     fun clientBadges(clientId: Long): List<EarnedBadge> =
@@ -723,15 +897,17 @@ class Repository(context: Context) {
             m
         }
 
-    fun setAward(clientId: Long, badgeId: Long, awarded: Boolean) {
+    fun setAward(clientId: Long, badgeId: Long, awarded: Boolean) = tx {
         if (awarded) {
-            db.insertWithOnConflict("client_badges", null, ContentValues().apply {
+            insertWithOnConflict("client_badges", null, ContentValues().apply {
                 put("client_id", clientId); put("badge_id", badgeId)
                 put("ts", System.currentTimeMillis()); put("manual", 1)
             }, SQLiteDatabase.CONFLICT_IGNORE)
         } else {
-            db.delete("client_badges", "client_id=? AND badge_id=?", args(clientId, badgeId))
+            delete("client_badges", "client_id=? AND badge_id=?", args(clientId, badgeId))
         }
+        val badge = rawQuery("SELECT name FROM badges WHERE id=?", args(badgeId)).use { if (it.moveToFirst()) it.getString(0) else "?" }
+        log(ADMIN, if (awarded) "Badge attribué" else "Badge retiré", "$badge → ${client(clientId)?.name ?: "?"}")
     }
 
     /** Valeur actuelle de la condition du badge pour ce collègue. */

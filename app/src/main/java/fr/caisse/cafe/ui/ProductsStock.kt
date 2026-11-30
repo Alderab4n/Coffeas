@@ -91,7 +91,8 @@ private val Orange = Color(0xFFE65100)
 private val Green = Color(0xFF2E7D32)
 
 val productEmojis = listOf(
-    "☕", "🍵", "🫖", "🧋", "🍫", "🥛", "🥤", "🧃", "💧", "🫧", "🍺", "🍷", "🧉", "🍹",
+    "☕", "🥤", "🥫", "🐂", "⚡", "🪽", "🥜", "💪", "🧇",
+    "🍵", "🫖", "🧋", "🍫", "🥛", "🧃", "💧", "🫧", "🍺", "🍷", "🧉", "🍹",
     "🍪", "🍬", "🍭", "🍩", "🧁", "🍰", "🎂", "🥐", "🥖", "🥨", "🥯", "🧇", "🥞",
     "🥪", "🌭", "🍕", "🍔", "🌮", "🥗", "🍲", "🍜", "🍱", "🥟", "🍿", "🥜", "🧀",
     "🍎", "🍌", "🍊", "🍐", "🍇", "🍓", "🥝", "🍒", "🥭", "🍦", "🍨", "🛒",
@@ -271,11 +272,16 @@ private fun ProductPage(vm: AppViewModel, productId: Long?, onDone: () -> Unit) 
     var refs by remember { mutableStateOf<List<ProductRef>>(emptyList()) }
     var editingRef by remember { mutableStateOf<ProductRef?>(null) }
     var deletingRef by remember { mutableStateOf<ProductRef?>(null) }
+    var deleteBlocker by remember { mutableStateOf<String?>("vérification…") }
+    var confirmDelete by remember { mutableStateOf(false) }
     val cents = parseMoney(price)
     val valid = name.isNotBlank() && cents != null && cents > 0 && (!track || (qty.toIntOrNull() != null && low.toIntOrNull() != null))
 
     LaunchedEffect(product?.id, version) {
-        if (product != null) refs = vm.read { productRefs(product.id) }
+        if (product != null) {
+            refs = vm.read { productRefs(product.id) }
+            deleteBlocker = vm.read { productDeleteBlocker(product.id) }
+        }
     }
 
     FullPage(bottom = {
@@ -346,7 +352,39 @@ private fun ProductPage(vm: AppViewModel, productId: Long?, onDone: () -> Unit) 
             }
         }
 
+        if (product != null) SectionCard("Supprimer le produit") {
+            val blocker = deleteBlocker
+            if (blocker == null) {
+                Text("Ce produit n'a eu aucune opération : vous pouvez le supprimer s'il a été créé par erreur.", style = MaterialTheme.typography.bodySmall)
+                OutlinedButton(
+                    onClick = { confirmDelete = true },
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Icon(Icons.Default.Delete, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Supprimer le produit")
+                }
+            } else {
+                Text(
+                    "Impossible de le supprimer : $blocker. Pour qu'il n'apparaisse plus, utilisez « Masquer sur la tablette » : son historique est conservé.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
     }
+
+    if (confirmDelete && product != null) AlertDialog(
+        onDismissRequest = { confirmDelete = false },
+        title = { Text("Supprimer « ${product.name} » ?") },
+        text = { Text("Le produit et ses références magasin seront supprimés définitivement.") },
+        confirmButton = {
+            Button(
+                onClick = { confirmDelete = false; scope.launch { vm.write { deleteProduct(product.id) }; onDone() } },
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+            ) { Text("Supprimer") }
+        },
+        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } },
+    )
 
     editingRef?.let { r ->
         RefDialog(r, all, onDismiss = { editingRef = null }) { saved -> scope.launch { vm.write { saveRef(saved) }; editingRef = null } }

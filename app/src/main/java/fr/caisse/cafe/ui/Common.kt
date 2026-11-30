@@ -48,6 +48,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import fr.caisse.cafe.data.PIN_LENGTH
+import fr.caisse.cafe.data.PinCheck
+import fr.caisse.cafe.data.PIN_FAILS_BEFORE_BLOCK
+import fr.caisse.cafe.data.formatDuration
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -147,7 +150,7 @@ fun MoneyField(value: String, onChange: (String) -> Unit, label: String, modifie
 
 /**
  * Saisie d'un code de [length] chiffres sur un pavé numérique.
- * Après 3 erreurs, le pavé est bloqué 30 secondes.
+ * Après 3 erreurs, le compte est bloqué 30 secondes (blocage enregistré : il tient même si on ferme le pavé).
  */
 @Composable
 fun PinDialog(
@@ -155,16 +158,28 @@ fun PinDialog(
     subtitle: String? = null,
     length: Int = PIN_LENGTH,
     onDismiss: () -> Unit,
-    check: suspend (String) -> Boolean,
+    /** Blocage déjà en cours (enregistré dans la base), lu à l'ouverture du pavé. */
+    initialStatus: suspend () -> PinCheck?,
+    check: suspend (String) -> PinCheck,
     onSuccess: () -> Unit,
 ) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var fails by remember { mutableIntStateOf(0) }
     var lockedUntil by remember { mutableLongStateOf(0L) }
+    var blocked by remember { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var checking by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    // Le blocage est gardé par compte dans la base : fermer et rouvrir le pavé ne l'annule pas.
+    LaunchedEffect(Unit) {
+        when (val s = initialStatus()) {
+            PinCheck.Blocked -> blocked = true
+            is PinCheck.Locked -> lockedUntil = s.until
+            else -> {}
+        }
+        now = System.currentTimeMillis()
+    }
 
     LaunchedEffect(lockedUntil) {
         while (System.currentTimeMillis() < lockedUntil) {
@@ -178,7 +193,7 @@ fun PinDialog(
         delay(30_000)
         if (System.currentTimeMillis() >= lockedUntil) onDismiss()
     }
-    val locked = now < lockedUntil
+    val locked = blocked || now < lockedUntil
 
     fun press(digit: String) {
         if (locked || checking || pin.length >= length) return
@@ -188,19 +203,22 @@ fun PinDialog(
             val attempt = pin
             checking = true
             scope.launch {
-                val ok = check(attempt)
+                val result = check(attempt)
                 checking = false
-                if (ok) {
-                    onSuccess()
-                } else {
-                    pin = ""
-                    fails++
-                    if (fails >= 3) {
-                        fails = 0
-                        lockedUntil = System.currentTimeMillis() + 30_000
+                when (result) {
+                    PinCheck.Ok -> onSuccess()
+                    is PinCheck.Wrong -> {
+                        pin = ""
+                        error = "Code incorrect : encore ${result.attemptsLeft} essai(s)"
+                    }
+                    is PinCheck.Locked -> {
+                        pin = ""
+                        lockedUntil = result.until
                         now = System.currentTimeMillis()
-                    } else {
-                        error = "Code incorrect"
+                    }
+                    PinCheck.Blocked -> {
+                        pin = ""
+                        blocked = true
                     }
                 }
             }
@@ -227,7 +245,8 @@ fun PinDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 val msg = when {
-                    locked -> "Trop d'essais. Réessayez dans ${((lockedUntil - now) / 1000) + 1} s"
+                    blocked -> "Compte bloqué après $PIN_FAILS_BEFORE_BLOCK codes faux : demandez à l'administrateur de le débloquer."
+                    locked -> "Trop d'essais. Réessayez dans ${formatDuration(lockedUntil - now)}"
                     else -> error ?: " "
                 }
                 Text(msg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)

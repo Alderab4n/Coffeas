@@ -16,6 +16,8 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import fr.caisse.cafe.data.Profit
+import fr.caisse.cafe.data.LogEntry
+import fr.caisse.cafe.data.PIN_FAILS_BEFORE_BLOCK
 import androidx.compose.runtime.mutableStateListOf
 import fr.caisse.cafe.data.ConsoPoint
 import fr.caisse.cafe.data.Kind
@@ -232,17 +234,20 @@ private fun AdminHome(vm: AppViewModel, onOpen: (Section) -> Unit) {
     val version by vm.version.collectAsState()
     var todayOps by remember { mutableIntStateOf(0) }
     var cash by remember { mutableLongStateOf(0L) }
+    var blockedCount by remember { mutableIntStateOf(0) }
     var cashAlert by remember { mutableStateOf(false) }
     LaunchedEffect(version) {
         todayOps = vm.read { history(null, 10_000, from = todayStart()).size }
         cash = vm.read { cashBalance() }
         cashAlert = vm.read { lastRecount()?.let { kotlin.math.abs(it.amount) >= tolerance } ?: false }
+        blockedCount = vm.read { blockedClients().size }
     }
     val negative = clients.count { it.balance < 0 }
     val toBuy = products.count { it.active && it.low }
 
     fun summary(s: Section): Pair<String, Boolean> = when (s) {
-        Section.COMPTES -> "${clients.size} compte(s)" + (if (negative > 0) " · $negative à découvert" else "") to (negative > 0)
+        Section.COMPTES -> (if (blockedCount > 0) "$blockedCount bloqué(s) · " else "") + "${clients.size} compte(s)" +
+            (if (negative > 0) " · $negative à découvert" else "") to (negative > 0 || blockedCount > 0)
         Section.PRODUITS -> (if (toBuy > 0) "$toBuy à racheter" else "${products.count { it.active }} en vente") to (toBuy > 0)
         Section.BADGES -> "${badges.size} badge(s)" to false
         Section.HISTORIQUE -> "$todayOps opération(s) aujourd'hui" to false
@@ -309,12 +314,16 @@ private fun ClientsTab(vm: AppViewModel) {
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Client?>(null) }
     var recharging by remember { mutableStateOf<Client?>(null) }
+    val version by vm.version.collectAsState()
+    var blocked by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    LaunchedEffect(version) { blocked = vm.read { blockedClients() } }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp)) {
             item {
                 Text(
-                    "${clients.size} compte(s) · total des soldes : ${formatMoney(clients.sumOf { it.balance })}",
+                    "${clients.size} compte(s) · total des soldes : ${formatMoney(clients.sumOf { it.balance })}" +
+                        if (blocked.isNotEmpty()) " · ${blocked.size} bloqué(s) après $PIN_FAILS_BEFORE_BLOCK codes faux" else "",
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
@@ -324,10 +333,20 @@ private fun ClientsTab(vm: AppViewModel) {
                     leadingContent = { Avatar(c.name, c.image, 40.dp) },
                     headlineContent = { Text(c.name) },
                     supportingContent = {
-                        Text(formatMoney(c.balance), color = balanceColor(c.balance), fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(formatMoney(c.balance), color = balanceColor(c.balance), fontWeight = FontWeight.Bold)
+                            if (c.id in blocked) Text(
+                                "  🔒 Bloqué ($PIN_FAILS_BEFORE_BLOCK codes faux)",
+                                color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold,
+                            )
+                        }
                     },
                     trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (c.id in blocked) Button(
+                                onClick = { scope.launch { vm.write { unblockClient(c.id) } } },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            ) { Text("Débloquer") }
                             FilledTonalButton(onClick = { recharging = c }) { Text("Recharger") }
                             OrderArrows(i, clients.size) { d ->
                                 val ids = clients.map { it.id }.swapped(i, d)
@@ -359,13 +378,20 @@ private fun ClientsTab(vm: AppViewModel) {
         )
     }
     editing?.let { c ->
+        // Suppression définitive seulement sans opération ; sinon le compte est désactivé (historique conservé).
+        var blocker by remember(c.id) { mutableStateOf<String?>("vérification…") }
+        LaunchedEffect(c.id) { blocker = vm.read { clientDeleteBlocker(c.id) } }
         ClientDialog(
             client = c,
+            deleteBlocker = blocker,
             onDismiss = { editing = null },
             onSave = { name, pin, _, image ->
                 scope.launch { vm.write { updateClient(c.id, name, pin, image) }; editing = null }
             },
-            onDelete = { scope.launch { vm.write { deactivateClient(c.id) }; editing = null } },
+            onDelete = {
+                val canDelete = blocker == null
+                scope.launch { vm.write { if (canDelete) deleteClient(c.id) else deactivateClient(c.id) }; editing = null }
+            },
         )
     }
     recharging?.let { c ->
@@ -382,6 +408,7 @@ private fun ClientsTab(vm: AppViewModel) {
 @Composable
 private fun ClientDialog(
     client: Client?,
+    deleteBlocker: String? = null,
     onDismiss: () -> Unit,
     onSave: (name: String, pin: String?, initial: Long, image: String?) -> Unit,
     onDelete: (() -> Unit)?,
@@ -416,7 +443,7 @@ private fun ClientDialog(
                     ) {
                         Icon(Icons.Default.Delete, null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Supprimer le compte")
+                        Text(if (deleteBlocker == null) "Supprimer le compte" else "Désactiver le compte")
                     }
                 }
             }
@@ -432,10 +459,12 @@ private fun ClientDialog(
     if (confirmDelete && client != null && onDelete != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
-            title = { Text("Supprimer ${client.name} ?") },
+            title = { Text(if (deleteBlocker == null) "Supprimer ${client.name} ?" else "Désactiver ${client.name} ?") },
             text = {
                 Text(
-                    "Le compte disparaîtra de la tablette. Son historique est conservé." +
+                    (if (deleteBlocker == null) "Ce compte n'a aucune opération : il sera supprimé définitivement."
+                    else "Ce compte ne peut pas être supprimé car $deleteBlocker. Il sera désactivé : " +
+                        "il disparaît de la tablette et son historique est conservé.") +
                         if (client.balance != 0L) "\n\nAttention : il reste ${formatMoney(client.balance)} sur ce compte " +
                             "(à rembourser ou à récupérer)." else ""
                 )
@@ -444,7 +473,7 @@ private fun ClientDialog(
                 Button(
                     onClick = { confirmDelete = false; onDelete() },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                ) { Text("Supprimer") }
+                ) { Text(if (deleteBlocker == null) "Supprimer" else "Désactiver") }
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuler") } },
         )
@@ -530,6 +559,95 @@ private fun RechargeDialog(client: Client, onDismiss: () -> Unit, onSave: (Long,
 
 @Composable
 private fun HistoryTab(vm: AppViewModel) {
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    Column(Modifier.fillMaxSize()) {
+        TabRow(selectedTabIndex = tab) {
+            listOf("🧾  Opérations", "📜  Journal des actions").forEachIndexed { i, t ->
+                Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
+            }
+        }
+        if (tab == 0) OperationsHistory(vm) else JournalHistory(vm)
+    }
+}
+
+/** Bouton « Export PDF d'un mois » : liste des 12 derniers mois, puis [onMonth] (libellé, début, fin). */
+@Composable
+private fun MonthExportButton(onMonth: (String, Long, Long) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        OutlinedButton(onClick = { open = true }) {
+            Icon(Icons.Default.Share, null)
+            Spacer(Modifier.width(8.dp))
+            Text("Export PDF d'un mois")
+            Icon(Icons.Default.ArrowDropDown, null)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            lastMonths().forEach { (label, start, end) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = { open = false; onMonth(label, start, end) })
+            }
+        }
+    }
+}
+
+/** Journal de toutes les actions (qui, quoi, quand), groupé par jour, exportable par mois. */
+@Composable
+private fun JournalHistory(vm: AppViewModel) {
+    val version by vm.version.collectAsState()
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var entries by remember { mutableStateOf<List<LogEntry>>(emptyList()) }
+    val collapsed = remember { mutableStateListOf<String>() }
+    LaunchedEffect(version) { entries = vm.read { journal(limit = 3000) } }
+    val days = remember(entries) { entries.groupBy { dayKey(it.ts) } }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(onClick = { collapsed.clear() }) { Text("Tout dérouler") }
+            OutlinedButton(onClick = { collapsed.clear(); collapsed.addAll(days.keys) }) { Text("Tout fermer") }
+            Spacer(Modifier.weight(1f))
+            MonthExportButton { label, start, end ->
+                scope.launch {
+                    val f = vm.read {
+                        val rows = journal(start, end, Int.MAX_VALUE).reversed().map { listOf(formatDate(it.ts), it.actor, it.action, it.details) }
+                        exportListPdf(
+                            File(ctx.cacheDir, "exports"), "journal-caisse-${label.replace(' ', '-')}", "Journal des actions : $label",
+                            listOf("Date", "Qui", "Action", "Détails"), rows, listOf(1.2f, 1.2f, 1.5f, 3.1f), left = 4,
+                        )
+                    }
+                    saveAndShare(ctx, f, "application/pdf", "Journal des actions : $label")
+                }
+            }
+        }
+        if (entries.isEmpty()) Text("Aucune action enregistrée pour l'instant.", Modifier.padding(16.dp))
+        LazyColumn(Modifier.fillMaxSize()) {
+            days.forEach { (day, list) ->
+                val open = day !in collapsed
+                item(key = "j$day") {
+                    ListItem(
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        leadingContent = { Icon(if (open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, contentDescription = null) },
+                        headlineContent = { Text(dayLabel(list.first().ts), fontWeight = FontWeight.Bold) },
+                        trailingContent = { Text("${list.size} action(s)") },
+                        modifier = Modifier.clickable { if (open) collapsed.add(day) else collapsed.remove(day) },
+                    )
+                }
+                if (open) items(list, key = { "l${it.id}" }) { e ->
+                    ListItem(
+                        headlineContent = { Text("${e.action}" + if (e.details.isNotEmpty()) " : ${e.details}" else "") },
+                        supportingContent = { Text("${formatDate(e.ts).substringAfter(' ')} · ${e.actor}") },
+                    )
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OperationsHistory(vm: AppViewModel) {
     val allClients by vm.allClients.collectAsState()
     val version by vm.version.collectAsState()
     val ctx = LocalContext.current
@@ -569,22 +687,23 @@ private fun HistoryTab(vm: AppViewModel) {
                 }
             }
             Spacer(Modifier.weight(1f))
-            OutlinedButton(onClick = {
-                val title = "Historique : " + (filter?.name ?: "tous les comptes et la caisse")
-                val lines = rows.map { e ->
-                    val t = e.txn
-                    val c = e.cash
-                    if (t != null) listOf(formatDate(t.ts), t.clientName, txnLabel(t) + if (t.cancelled) " (annulée)" else "", formatSigned(t.amount))
-                    else listOf(formatDate(c!!.ts), "Caisse", cashLabel(c), formatSigned(c.amount))
-                }
+            MonthExportButton { label, start, end ->
+                val who = filter
+                val title = "Historique de $label : " + (who?.name ?: "tous les comptes et la caisse")
                 scope.launch {
-                    val f = vm.read { exportListPdf(File(ctx.cacheDir, "exports"), "historique-caisse", title, listOf("Date", "Compte", "Opération", "Montant"), lines) }
+                    val f = vm.read {
+                        val txns = history(who?.id, Int.MAX_VALUE, from = start).filter { it.ts < end }.map { HistEntry(it.ts, it, null) }
+                        val cash = if (who == null) cashMoves(start, end).filter { it.kind != Cash.VERSEMENT }.map { HistEntry(it.ts, null, it) } else emptyList()
+                        val lines = (txns + cash).sortedBy { it.ts }.map { e ->
+                            val t = e.txn
+                            val c = e.cash
+                            if (t != null) listOf(formatDate(t.ts), t.clientName, txnLabel(t) + if (t.cancelled) " (annulée)" else "", formatSigned(t.amount))
+                            else listOf(formatDate(c!!.ts), "Caisse", cashLabel(c), formatSigned(c.amount))
+                        }
+                        exportListPdf(File(ctx.cacheDir, "exports"), "historique-caisse-${label.replace(' ', '-')}", title, listOf("Date", "Compte", "Opération", "Montant"), lines)
+                    }
                     saveAndShare(ctx, f, "application/pdf", title)
                 }
-            }) {
-                Icon(Icons.Default.Share, null)
-                Spacer(Modifier.width(8.dp))
-                Text("Export PDF")
             }
         }
         val days = remember(rows) { rows.groupBy { dayKey(it.ts) } }

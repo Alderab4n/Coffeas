@@ -77,11 +77,14 @@ private fun App(vm: AppViewModel) {
             },
             length = if (t is PinTarget.ForAdmin) ADMIN_PIN_LENGTH else PIN_LENGTH,
             onDismiss = { pinTarget = null },
+            initialStatus = {
+                vm.read { pinStatus(if (t is PinTarget.ForClient) "client:${t.client.id}" else "admin") }
+            },
             check = { pin ->
                 vm.read {
                     when (t) {
-                        is PinTarget.ForClient -> checkClientPin(t.client.id, pin)
-                        PinTarget.ForAdmin -> checkAdminPin(pin)
+                        is PinTarget.ForClient -> tryClientPin(t.client.id, pin)
+                        PinTarget.ForAdmin -> tryAdminPin(pin)
                     }
                 }
             },

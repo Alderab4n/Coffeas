@@ -1,9 +1,7 @@
 package fr.caisse.cafe.ui
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Rect
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,15 +31,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.google.mlkit.vision.barcode.BarcodeScanning
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import fr.caisse.cafe.data.CourseLine
-import fr.caisse.cafe.data.parseMoney
-import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.util.UUID
-import kotlin.coroutines.resume
 
 /** Renvoie une action qui demande la permission caméra si besoin, puis lance [onGranted]. */
 @Composable
@@ -105,47 +96,4 @@ fun BarcodeScannerDialog(onCode: (String) -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
-}
-
-/** Lit le texte d'une photo de ticket (modèle ML Kit embarqué) et en extrait les lignes libellé + prix. */
-suspend fun readTicket(ctx: Context, uri: Uri): List<CourseLine> = suspendCancellableCoroutine { cont ->
-    val rec = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    rec.process(InputImage.fromFilePath(ctx, uri))
-        .addOnSuccessListener { text ->
-            val lines = text.textBlocks.flatMap { it.lines }.mapNotNull { l -> l.boundingBox?.let { it to l.text } }
-            cont.resume(parseTicket(rowsOf(lines)))
-        }
-        .addOnFailureListener { cont.resume(emptyList()) }
-        .addOnCompleteListener { rec.close() }
-}
-
-/** Regroupe en lignes de ticket les morceaux de texte alignés horizontalement (libellé à gauche, prix à droite). */
-private fun rowsOf(pieces: List<Pair<Rect, String>>): List<String> {
-    val rows = mutableListOf<MutableList<Pair<Rect, String>>>()
-    for (p in pieces.sortedBy { it.first.centerY() }) {
-        val row = rows.lastOrNull()
-        val ref = row?.first()?.first
-        if (ref != null && kotlin.math.abs(ref.centerY() - p.first.centerY()) < ref.height() * 0.6) row.add(p) else rows.add(mutableListOf(p))
-    }
-    return rows.map { r -> r.sortedBy { it.first.left }.joinToString(" ") { it.second } }
-}
-
-private val priceAtEnd = Regex("""(-?\d{1,4}[.,]\d{2})\s*(€|EUR|E)?\s*[A-Z0-9]?\s*$""", RegexOption.IGNORE_CASE)
-private val qtyPrefix = Regex("""^(\d{1,3})\s*[xX*]\s*""")
-private val notArticles = Regex("""TOTAL|TVA|\bCB\b|CARTE|ESP[EÈ]CE|RENDU|PAYER|MONNAIE|SOLDE|REMISE|FIDELIT|TICKET|MONTANT""", RegexOption.IGNORE_CASE)
-
-/**
- * Extrait les articles d'un ticket : une ligne = « libellé … prix » ; « 2 x … » donne la quantité.
- * Les lignes de total, TVA, paiement ou remise sont ignorées. Tout reste corrigeable à l'écran.
- */
-fun parseTicket(rows: List<String>): List<CourseLine> = rows.mapNotNull { row ->
-    if (notArticles.containsMatchIn(row)) return@mapNotNull null
-    val m = priceAtEnd.find(row) ?: return@mapNotNull null
-    val price = parseMoney(m.groupValues[1]) ?: return@mapNotNull null
-    if (price <= 0) return@mapNotNull null
-    var label = row.substring(0, m.range.first).trim()
-    var qty = 1
-    qtyPrefix.find(label)?.let { q -> qty = q.groupValues[1].toInt().coerceAtLeast(1); label = label.substring(q.range.last + 1).trim() }
-    label = label.replace(Regex("""\s+\d{1,4}[.,]\d{2}\s*$"""), "").trim() // prix unitaire éventuel avant le total
-    if (label.length < 2) null else CourseLine(label, price, qty)
 }

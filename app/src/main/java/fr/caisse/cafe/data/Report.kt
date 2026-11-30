@@ -214,18 +214,22 @@ fun Repository.exportPdf(dir: File, from: Long, to: Long, monthLabel: String): F
         }
     }
 
+    log(ADMIN, "Rapport mensuel exporté", monthLabel)
     dir.mkdirs()
     return pdf.save(File(dir, "rapport-caisse-${monthLabel.replace(' ', '-')}.pdf"))
 }
 
 /** PDF d'une liste (par exemple l'historique affiché) : un titre, une ligne d'en-tête, puis une ligne par élément. */
-fun Repository.exportListPdf(dir: File, fileName: String, title: String, header: List<String>, rows: List<List<String>>): File {
+fun Repository.exportListPdf(
+    dir: File, fileName: String, title: String, header: List<String>, rows: List<List<String>>,
+    weights: List<Float> = listOf(1.3f, 1.4f, 3f, 1f), left: Int = 3,
+): File {
     val pdf = PdfWriter()
-    val weights = listOf(1.3f, 1.4f, 3f, 1f)
     pdf.title(title)
     pdf.text("${appearance().name} · généré le ${formatDate(System.currentTimeMillis())} · ${rows.size} ligne(s)", Color.DKGRAY)
-    pdf.row(header, weights, bold = true, left = 3)
-    rows.forEach { pdf.row(it, weights, left = 3) }
+    pdf.row(header, weights, bold = true, left = left)
+    rows.forEach { pdf.row(it, weights, left = left) }
+    log(ADMIN, "Export PDF", title)
     dir.mkdirs()
     return pdf.save(File(dir, "$fileName.pdf"))
 }

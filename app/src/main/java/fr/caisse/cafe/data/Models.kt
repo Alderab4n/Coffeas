@@ -216,11 +216,9 @@ data class CashMove(
     val id: Long, val kind: String, val amount: Long, val counted: Long?, val note: String?, val ts: Long, val cancelled: Boolean,
 )
 
-/** Ligne d'une session de courses : libellé du ticket, prix total de la ligne, quantité, référence associée. */
-data class CourseLine(val label: String, val price: Long, val qty: Int = 1, val refId: Long? = null)
+/** Ligne du tableau des courses : produit, quantité, prix unitaire payé, référence magasin (facultative). */
+data class CourseLine(val productId: Long, val qty: Int, val unitPrice: Long, val refId: Long? = null)
 
-/** Libellé de ticket comparable d'une fois sur l'autre (majuscules, espaces simples). */
-fun normalizeLabel(s: String): String = s.trim().uppercase().replace(Regex("""\s+"""), " ")
 
 /** Hachage salé d'un code : « sel$sha256(sel:code) ». */
 fun newPinHash(pin: String): String {
@@ -262,4 +260,72 @@ fun championOf(scores: Map<Long, Long>, current: Long?): Long? {
     val leader = scores.filterValues { it > 0 }.entries.sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenBy { it.key }).firstOrNull()
         ?: return null
     return if (current != null && (scores[current] ?: 0) >= leader.value) current else leader.key
+}
+
+/** Auteur des actions faites dans l'administration (journal). */
+const val ADMIN = "Admin"
+
+/** Une ligne du journal des actions. */
+data class LogEntry(val id: Long, val ts: Long, val actor: String, val action: String, val details: String)
+
+/** Résultat d'une saisie de code. */
+sealed interface PinCheck {
+    data object Ok : PinCheck
+    /** Code faux ; [attemptsLeft] = essais avant le prochain blocage. */
+    data class Wrong(val attemptsLeft: Int) : PinCheck
+    /** Blocage temporaire jusqu'à [until]. */
+    data class Locked(val until: Long) : PinCheck
+    /** Blocage complet : seul l'administrateur peut débloquer le compte. */
+    data object Blocked : PinCheck
+}
+
+/** Codes faux avant un blocage de 30 s. */
+const val MAX_PIN_FAILS = 3
+const val PIN_LOCK_MS = 30_000L
+/** Codes faux à la suite (sans un bon code) avant le blocage complet d'un compte. */
+const val PIN_FAILS_BEFORE_BLOCK = 6
+/** Plafond des blocages du code admin, qui doublent à chaque erreur après les [MAX_PIN_FAILS] premières. */
+const val MAX_ADMIN_LOCK_MS = 60 * 60_000L
+
+/** Durée du blocage du code admin après [fails] codes faux à la suite : 30 s, 1 min, 2 min, 4 min… jusqu'à 1 h. */
+fun adminLockMs(fails: Int): Long = (PIN_LOCK_MS shl (fails - MAX_PIN_FAILS).coerceIn(0, 10)).coerceAtMost(MAX_ADMIN_LOCK_MS)
+
+/** Essais ratés d'un compte (ou de l'admin), enregistrés pour que le blocage tienne même si on ferme le pavé. */
+data class PinState(val fails: Int = 0, val lockedUntil: Long = 0, val blocked: Boolean = false) {
+    fun encode() = "$fails|$lockedUntil|${if (blocked) 1 else 0}"
+
+    companion object {
+        fun decode(s: String): PinState = s.split('|').map { it.toLongOrNull() ?: 0L }
+            .let { PinState(it.getOrElse(0) { 0L }.toInt(), it.getOrElse(1) { 0L }, it.getOrElse(2) { 0L } == 1L) }
+    }
+}
+
+/**
+ * Règle de blocage. Les codes faux se comptent à la suite jusqu'au prochain bon code :
+ * tous les [MAX_PIN_FAILS] codes faux, blocage de [PIN_LOCK_MS] ; au bout de [PIN_FAILS_BEFORE_BLOCK],
+ * blocage complet si [canBlock] (comptes). Pour l'admin ([canBlock] faux), chaque erreur après les [MAX_PIN_FAILS]
+ * premières bloque de plus en plus longtemps ([adminLockMs]). Pendant un blocage, tout code est refusé (même juste) ;
+ * [ok] n'est évalué que si le compte n'est pas bloqué.
+ */
+fun pinAttempt(state: PinState, now: Long, canBlock: Boolean = true, ok: () -> Boolean): Pair<PinState, PinCheck> {
+    if (state.blocked) return state to PinCheck.Blocked
+    if (now < state.lockedUntil) return state to PinCheck.Locked(state.lockedUntil)
+    if (ok()) return PinState() to PinCheck.Ok
+    val fails = state.fails + 1
+    return when {
+        canBlock && fails >= PIN_FAILS_BEFORE_BLOCK -> PinState(fails, 0, blocked = true) to PinCheck.Blocked
+        canBlock && fails % MAX_PIN_FAILS == 0 -> PinState(fails, now + PIN_LOCK_MS) to PinCheck.Locked(now + PIN_LOCK_MS)
+        !canBlock && fails >= MAX_PIN_FAILS -> (now + adminLockMs(fails)).let { PinState(fails, it) to PinCheck.Locked(it) }
+        else -> PinState(fails, 0) to PinCheck.Wrong(MAX_PIN_FAILS - fails % MAX_PIN_FAILS)
+    }
+}
+
+/** « 45 s », « 2 min 30 s », « 1 h » : durée lisible pour les blocages. */
+fun formatDuration(ms: Long): String {
+    val s = ((ms + 999) / 1000).coerceAtLeast(0)
+    return when {
+        s < 60 -> "$s s"
+        s < 3600 -> "${s / 60} min" + if (s % 60 != 0L) " ${s % 60} s" else ""
+        else -> "${s / 3600} h" + if (s % 3600 >= 60) " ${s % 3600 / 60} min" else ""
+    }
 }
