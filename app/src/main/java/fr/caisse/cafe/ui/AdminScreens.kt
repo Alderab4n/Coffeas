@@ -3,7 +3,6 @@
 package fr.caisse.cafe.ui
 
 import android.content.Context
-import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.activity.compose.BackHandler
@@ -60,7 +59,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -109,7 +107,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
 import fr.caisse.cafe.AppViewModel
 import fr.caisse.cafe.data.ADMIN_PIN_LENGTH
 import fr.caisse.cafe.data.Client
@@ -570,15 +567,13 @@ private fun HistoryTab(vm: AppViewModel) {
     }
 }
 
-/** Bouton « Export PDF d'un mois » : liste des 12 derniers mois, puis [onMonth] (libellé, début, fin). */
+/** Bouton « Télécharger le PDF d'un mois » : liste des 12 derniers mois, puis [onMonth] (libellé, début, fin). */
 @Composable
 private fun MonthExportButton(onMonth: (String, Long, Long) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { open = true }) {
-            Icon(Icons.Default.Share, null)
-            Spacer(Modifier.width(8.dp))
-            Text("Export PDF d'un mois")
+            Text("⬇  Télécharger le PDF d'un mois")
             Icon(Icons.Default.ArrowDropDown, null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -617,7 +612,7 @@ private fun JournalHistory(vm: AppViewModel) {
                             listOf("Date", "Qui", "Action", "Détails"), rows, listOf(1.2f, 1.2f, 1.5f, 3.1f), left = 4,
                         )
                     }
-                    saveAndShare(ctx, f, "application/pdf", "Journal des actions : $label")
+                    downloadToTablet(ctx, f, "application/pdf")
                 }
             }
         }
@@ -702,7 +697,7 @@ private fun OperationsHistory(vm: AppViewModel) {
                         }
                         exportListPdf(File(ctx.cacheDir, "exports"), "historique-caisse-${label.replace(' ', '-')}", title, listOf("Date", "Compte", "Opération", "Montant"), lines)
                     }
-                    saveAndShare(ctx, f, "application/pdf", title)
+                    downloadToTablet(ctx, f, "application/pdf")
                 }
             }
         }
@@ -813,9 +808,9 @@ private fun BackupSection(vm: AppViewModel) {
             scope.launch {
                 val f = vm.read { exportBackup(File(ctx.cacheDir, "exports")) }
                 busy = false
-                saveAndShare(ctx, f, "application/zip", "Sauvegarde caisse café")
+                downloadToTablet(ctx, f, "application/zip")
             }
-        }) { Text("Exporter toute la base") }
+        }) { Text("⬇  Télécharger une sauvegarde complète") }
         OutlinedButton(enabled = !busy, onClick = { pick.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
             Text("Importer une sauvegarde")
         }
@@ -872,8 +867,8 @@ private fun CashRow(c: CashMove) {
     )
 }
 
-/** Enregistre le fichier dans « Téléchargements » de la tablette, puis propose de le partager (mail, Drive…). */
-private fun saveAndShare(ctx: Context, f: File, mime: String, subject: String) {
+/** Télécharge le fichier dans le dossier « Téléchargements » de la tablette et l'indique à l'écran. */
+private fun downloadToTablet(ctx: Context, f: File, mime: String) {
     try {
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             val values = android.content.ContentValues().apply {
@@ -881,18 +876,19 @@ private fun saveAndShare(ctx: Context, f: File, mime: String, subject: String) {
                 put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
                 put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
             }
-            ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)?.let { uri ->
-                ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
-            }
-            Toast.makeText(ctx, "Enregistré dans Téléchargements : ${f.name}", Toast.LENGTH_SHORT).show()
+            val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("dossier Téléchargements inaccessible")
+            ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+            Toast.makeText(ctx, "Téléchargé dans « Téléchargements » : ${f.name}", Toast.LENGTH_LONG).show()
         } else {
             // shortcut: avant Android 10, copie dans le dossier de l'app (pas de permission de stockage demandée).
-            ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOCUMENTS)?.let { f.copyTo(File(it, f.name), overwrite = true) }
+            val dir = ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: error("stockage indisponible")
+            f.copyTo(File(dir, f.name), overwrite = true)
+            Toast.makeText(ctx, "Enregistré dans ${dir.path}", Toast.LENGTH_LONG).show()
         }
     } catch (e: Exception) {
-        Toast.makeText(ctx, "Enregistrement impossible : ${e.message}", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, "Téléchargement impossible : ${e.message}", Toast.LENGTH_LONG).show()
     }
-    shareFile(ctx, f, mime, subject)
 }
 
 private val dayKeyFormat = SimpleDateFormat("yyyyMMdd", Locale.FRANCE)
@@ -901,21 +897,6 @@ private val dayLabelFormat = SimpleDateFormat("EEEE d MMMM yyyy", Locale.FRANCE)
 private fun dayKey(ts: Long): String = synchronized(dayKeyFormat) { dayKeyFormat.format(Date(ts)) }
 private fun dayLabel(ts: Long): String =
     synchronized(dayLabelFormat) { dayLabelFormat.format(Date(ts)) }.replaceFirstChar { it.titlecase(Locale.FRANCE) }
-
-private fun shareFile(ctx: Context, f: File, mime: String = "text/csv", subject: String = "Historique caisse café") {
-    try {
-        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = mime
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, subject)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        ctx.startActivity(Intent.createChooser(send, subject))
-    } catch (e: Exception) {
-        Toast.makeText(ctx, "Export impossible : ${e.message}", Toast.LENGTH_LONG).show()
-    }
-}
 
 // =====================================================================
 // Bilan : onglets Caisse / Produits / Bénéfices
@@ -1060,9 +1041,7 @@ private fun StatsTab(vm: AppViewModel, period: Int, onPeriod: (Int) -> Unit) {
                     SummaryLine("Total des soldes actuels", formatMoney(s.totalBalances))
                     Box(Modifier.padding(top = 8.dp)) {
                         OutlinedButton(onClick = { monthMenu = true }) {
-                            Icon(Icons.Default.Share, null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Rapport PDF d'un mois")
+                            Text("⬇  Télécharger le rapport d'un mois")
                             Icon(Icons.Default.ArrowDropDown, null)
                         }
                         DropdownMenu(expanded = monthMenu, onDismissRequest = { monthMenu = false }) {
@@ -1071,7 +1050,7 @@ private fun StatsTab(vm: AppViewModel, period: Int, onPeriod: (Int) -> Unit) {
                                     monthMenu = false
                                     scope.launch {
                                         val f = vm.read { exportPdf(File(ctx.cacheDir, "exports"), start, end, label) }
-                                        saveAndShare(ctx, f, "application/pdf", "Caisse café : $label")
+                                        downloadToTablet(ctx, f, "application/pdf")
                                     }
                                 })
                             }
