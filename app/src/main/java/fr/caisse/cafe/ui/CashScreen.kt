@@ -47,6 +47,7 @@ private val OkGreen = Color(0xFF2E7D32)
 /** Libellé d'un mouvement de caisse pour les listes. */
 fun cashLabel(m: CashMove): String = when (m.kind) {
     Cash.RECOMPTAGE -> "Recomptage : ${formatMoney(m.counted ?: 0)} comptés (écart ${formatSigned(m.amount)})"
+    Cash.INITIAL -> if (m.counted != null) "Montant de départ : ${formatMoney(m.counted)} comptés" else m.kind
     else -> m.kind + (m.note?.let { " · $it" } ?: "")
 }
 
@@ -60,10 +61,12 @@ fun CashTab(vm: AppViewModel) {
     var last by remember { mutableStateOf<CashMove?>(null) }
     var moves by remember { mutableStateOf<List<CashMove>>(emptyList()) }
     var recounting by remember { mutableStateOf(false) }
+    var first by remember { mutableStateOf(false) }
 
     LaunchedEffect(version) {
+        first = vm.read { cashNeverCounted() }
         balance = vm.read { cashBalance() }
-        tolerance = vm.read { tolerance }
+        tolerance = vm.read { this.tolerance } // this. : le réglage enregistré, pas la variable locale du même nom
         last = vm.read { lastRecount() }
         moves = vm.read { cashMoves() }
     }
@@ -109,13 +112,13 @@ fun CashTab(vm: AppViewModel) {
         }
     }
 
-    if (recounting) RecountDialog(balance, tolerance, onDismiss = { recounting = false }) { counted, note ->
+    if (recounting) RecountDialog(balance, tolerance, first, onDismiss = { recounting = false }) { counted, note ->
         scope.launch { vm.write { recount(counted, note) }; recounting = false }
     }
 }
 
 @Composable
-private fun RecountDialog(theoretical: Long, tolerance: Long, onDismiss: () -> Unit, onSave: (Long, String?) -> Unit) {
+private fun RecountDialog(theoretical: Long, tolerance: Long, first: Boolean, onDismiss: () -> Unit, onSave: (Long, String?) -> Unit) {
     var counted by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     val cents = parseMoney(counted)
@@ -124,9 +127,10 @@ private fun RecountDialog(theoretical: Long, tolerance: Long, onDismiss: () -> U
         title = { Text("Recomptage de la caisse") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Solde théorique : ${formatMoney(theoretical)}")
+                if (first) Text("Premier comptage : le montant compté devient le montant de départ de la caisse (ce n'est pas un écart).")
+                else Text("Solde théorique : ${formatMoney(theoretical)}")
                 MoneyField(counted, { counted = it.replace("-", "") }, "Montant compté")
-                if (cents != null) {
+                if (cents != null && !first) {
                     val gap = cents - theoretical
                     val ok = kotlin.math.abs(gap) < tolerance
                     Text("Écart : ${formatSigned(gap)} · ${if (ok) "OK" else "à vérifier"}", fontWeight = FontWeight.Bold, color = if (ok) OkGreen else MaterialTheme.colorScheme.error)

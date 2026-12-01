@@ -21,6 +21,8 @@ class TicketParserTest {
         assertEquals(50L, weightedAverageCost(10, 40, 20, 55))
         // stock vide ou négatif : le prix d'achat devient le coût moyen
         assertEquals(55L, weightedAverageCost(-3, 40, 6, 55))
+        // stock existant au coût inconnu (0) : il ne compte pas comme gratuit → 0,60 € et non 0,45 €
+        assertEquals(60L, weightedAverageCost(2, 0, 6, 60))
     }
 
     @Test fun couleurHexadecimale() {

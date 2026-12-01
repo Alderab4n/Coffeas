@@ -41,9 +41,10 @@ private class PdfWriter {
     fun heading(s: String) { y += 10f; line(s, 13f, bold = true, gap = 4f) }
     fun text(s: String, color: Int = Color.BLACK) = line(s, 10f, color = color)
 
+    // ensure() avant de régler le pinceau : une nouvelle page le change (numéro de page en petit gris).
     private fun line(s: String, size: Float, bold: Boolean = false, color: Int = Color.BLACK, gap: Float = 2f) {
-        paint.apply { textSize = size; this.color = color; typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT }
         ensure(size + gap)
+        paint.apply { textSize = size; this.color = color; typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT }
         y += size
         page!!.canvas.drawText(fit(s, w - 2 * margin), margin, y, paint)
         y += gap
@@ -51,8 +52,8 @@ private class PdfWriter {
 
     /** Une ligne de tableau : [cols] avec des largeurs relatives [weights] ; les [left] premières colonnes à gauche, les autres à droite. */
     fun row(cols: List<String>, weights: List<Float>, bold: Boolean = false, color: Int = Color.BLACK, left: Int = 1) {
-        paint.apply { textSize = 10f; this.color = color; typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT }
         ensure(14f)
+        paint.apply { textSize = 10f; this.color = color; typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT }
         y += 12f
         val unit = (w - 2 * margin) / weights.sum()
         var x = margin
@@ -150,7 +151,8 @@ fun Repository.exportPdf(dir: File, from: Long, to: Long, monthLabel: String): F
         val label = if (m.kind == Cash.RECOMPTAGE) {
             val ok = kotlin.math.abs(m.amount) < tol
             "Recomptage : ${formatMoney(m.counted ?: 0)} comptés, écart ${formatMoney(m.amount)} (${if (ok) "OK" else "à vérifier"})"
-        } else m.kind + (m.note?.let { " · $it" } ?: "")
+        } else if (m.kind == Cash.INITIAL && m.counted != null) "Montant de départ : ${formatMoney(m.counted)} comptés"
+        else m.kind + (m.note?.let { " · $it" } ?: "")
         pdf.row(
             listOf("${formatDate(m.ts)}  $label", formatMoney(m.amount)), listOf(3f, 1f),
             color = if (m.kind == Cash.RECOMPTAGE && kotlin.math.abs(m.amount) >= tol) RED else Color.BLACK,

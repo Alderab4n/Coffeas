@@ -651,7 +651,7 @@ private fun JournalHistory(vm: AppViewModel) {
                         val rows = journal(start, end, Int.MAX_VALUE).reversed().map { listOf(formatDate(it.ts), it.actor, it.action, it.details) }
                         exportListPdf(
                             File(ctx.cacheDir, "exports"), "journal-caisse-${label.replace(' ', '-')}", "Journal des actions : $label",
-                            listOf("Date", "Qui", "Action", "Détails"), rows, listOf(1.2f, 1.2f, 1.5f, 3.1f), left = 4,
+                            listOf("Date", "Qui", "Action", "Détails"), rows, listOf(1.35f, 0.85f, 1.9f, 2.9f), left = 4,
                         )
                     }
                     downloadToTablet(ctx, f, "application/pdf")
@@ -827,7 +827,7 @@ private fun TxnRow(t: Txn, onCancel: (() -> Unit)?) {
     )
 }
 
-/** Sauvegarde complète (base + photos) dans un .zip, et restauration depuis un tel fichier. */
+/** Sauvegarde complète (base + photos) dans un fichier .db, et restauration depuis un tel fichier. */
 @Composable
 private fun BackupSection(vm: AppViewModel) {
     val ctx = LocalContext.current
@@ -840,7 +840,7 @@ private fun BackupSection(vm: AppViewModel) {
 
     Text("Sauvegarde", style = MaterialTheme.typography.titleMedium)
     Text(
-        "Une mise à jour de l'app garde les données. La sauvegarde sert à changer de tablette ou à réinstaller : " +
+        "Une mise à jour de l'app garde les données. La sauvegarde (un seul fichier .db) sert à changer de tablette ou à réinstaller : " +
             "elle contient tout (comptes, produits, stock, historique, caisse, badges, réglages, photos).",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -850,10 +850,10 @@ private fun BackupSection(vm: AppViewModel) {
             scope.launch {
                 val f = vm.read { exportBackup(File(ctx.cacheDir, "exports")) }
                 busy = false
-                downloadToTablet(ctx, f, "application/zip")
+                downloadToTablet(ctx, f, "application/octet-stream")
             }
         }) { Text("⬇  Télécharger une sauvegarde complète") }
-        OutlinedButton(enabled = !busy, onClick = { pick.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) {
+        OutlinedButton(enabled = !busy, onClick = { pick.launch(arrayOf("*/*")) }) {
             Text("Importer une sauvegarde")
         }
     }
@@ -875,7 +875,9 @@ private fun BackupSection(vm: AppViewModel) {
                         busy = true
                         scope.launch {
                             val error = try {
-                                ctx.contentResolver.openInputStream(uri)?.use { input -> vm.write { importBackup(input) } } ?: "Fichier illisible."
+                                // importBackup renvoie null quand tout va bien : ne pas le confondre avec un fichier introuvable.
+                                val input = ctx.contentResolver.openInputStream(uri)
+                                if (input == null) "Fichier illisible." else input.use { vm.write { importBackup(it) } }
                             } catch (e: Exception) {
                                 "Import impossible : ${e.message}"
                             }

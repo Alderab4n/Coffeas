@@ -537,7 +537,7 @@ private fun InventoryPage(vm: AppViewModel, onDone: () -> Unit) {
     val counts = remember { mutableStateMapOf<Long, String>() }
     var result by remember { mutableStateOf<List<StockMove>?>(null) }
     var tolerance by remember { mutableLongStateOf(200L) }
-    LaunchedEffect(Unit) { tolerance = vm.read { tolerance } }
+    LaunchedEffect(Unit) { tolerance = vm.read { this.tolerance } } // this. : le réglage enregistré, pas la variable locale
     LaunchedEffect(tracked) { tracked.forEach { if (it.id !in counts) counts[it.id] = it.stock!!.coerceAtLeast(0).toString() } }
 
     val r = result

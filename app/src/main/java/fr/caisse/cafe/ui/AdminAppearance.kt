@@ -179,11 +179,12 @@ fun AppearanceSection(vm: AppViewModel) {
                         )
                     }
                 }
-                // Saisie libre en hexadécimal : la couleur s'applique dès que le code est complet.
+                // Saisie libre en hexadécimal : la couleur s'applique quand les 6 chiffres sont tapés
+                // (pas dès « #1B5 », code court valide qui remplacerait la saisie en cours par #11BB55).
                 var hex by remember(bgColor) { mutableStateOf(toHexColor(bgColor)) }
                 OutlinedTextField(
                     hex,
-                    { s -> hex = s.take(7); parseHexColor(s)?.let { bgColor = it } },
+                    { s -> hex = s.take(7); if (s.trim().removePrefix("#").length == 6) parseHexColor(s)?.let { bgColor = it } },
                     label = { Text("Code couleur (hexadécimal)") },
                     supportingText = { Text("Exemple : #6F4E37") },
                     isError = parseHexColor(hex) == null,

@@ -4,15 +4,13 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 private const val DB_NAME = "caisse.db"
 private const val DB_VERSION = 6
@@ -200,68 +198,99 @@ class Repository(context: Context) {
     private val dbFile: File get() = appCtx.getDatabasePath(DB_NAME)
     private val imagesDir: File get() = File(appCtx.filesDir, "images")
 
-    /** Sauvegarde complète dans un seul .zip : la base (comptes, produits, historique, caisse, réglages) et les photos. */
+    /**
+     * Sauvegarde complète dans un seul fichier SQLite : une copie de la base (comptes, produits, historique, caisse,
+     * réglages), avec les photos rangées dans la table backup_images de la copie.
+     */
     fun exportBackup(outDir: File): File {
         outDir.mkdirs()
-        val f = File(outDir, "sauvegarde-caisse-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.FRANCE).format(Date()) + ".zip")
+        val f = File(outDir, "sauvegarde-caisse-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.FRANCE).format(Date()) + ".db")
         db.log(ADMIN, "Sauvegarde exportée", f.name) // avant la copie, pour figurer dans la sauvegarde
-        ZipOutputStream(f.outputStream()).use { zip ->
-            zip.putNextEntry(ZipEntry(DB_NAME))
-            dbFile.inputStream().use { it.copyTo(zip) }
-            zip.closeEntry()
+        db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() } // sans effet hors mode WAL
+        tx { dbFile.copyTo(f, overwrite = true) } // sous verrou : aucune écriture pendant la copie
+        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).use { b ->
+            b.execSQL("CREATE TABLE backup_images(name TEXT PRIMARY KEY, data BLOB NOT NULL)")
             imagesDir.listFiles()?.filter { it.isFile }?.forEach { img ->
-                zip.putNextEntry(ZipEntry("images/${img.name}"))
-                img.inputStream().use { it.copyTo(zip) }
-                zip.closeEntry()
+                b.insert("backup_images", null, ContentValues().apply { put("name", img.name); put("data", img.readBytes()) })
             }
         }
+        File(f.path + "-journal").delete()
         return f
     }
 
     /**
-     * Remplace toutes les données par celles d'une sauvegarde. Le fichier est d'abord extrait et vérifié ;
-     * l'ancienne base est gardée en caisse-avant-import.db. Renvoie un message d'erreur, ou null si tout va bien.
+     * Remplace toutes les données par celles d'une sauvegarde (.db). Le fichier est d'abord copié et vérifié
+     * (intégrité, tables de la caisse, version) ; l'ancienne base est gardée en caisse-avant-import.db.
+     * Renvoie un message d'erreur, ou null si tout va bien.
      * Une sauvegarde d'une version plus ancienne est mise à niveau à la réouverture de la base.
      */
     fun importBackup(input: InputStream): String? {
         val tmp = File(appCtx.cacheDir, "import").apply { deleteRecursively(); mkdirs() }
         try {
-            ZipInputStream(input).use { zip ->
-                while (true) {
-                    val e = zip.nextEntry ?: break
-                    val name = e.name
-                    // Seuls la base et les photos sont acceptés (et aucun chemin qui sortirait du dossier).
-                    val ok = name == DB_NAME || (name.startsWith("images/") && !e.isDirectory && !name.contains("..") && name.count { it == '/' } == 1)
-                    if (ok) File(tmp, name).apply { parentFile?.mkdirs() }.outputStream().use { zip.copyTo(it) }
-                }
-            }
             val newDb = File(tmp, DB_NAME)
+            newDb.outputStream().use { input.copyTo(it) }
             val header = ByteArray(15)
-            val isSqlite = newDb.exists() && newDb.inputStream().use { it.read(header) == 15 } && String(header) == "SQLite format 3"
-            if (!isSqlite) return "Ce fichier n'est pas une sauvegarde de la caisse."
-            val version = SQLiteDatabase.openDatabase(newDb.path, null, SQLiteDatabase.OPEN_READONLY).use { it.version }
-            if (version > DB_VERSION) return "Cette sauvegarde vient d'une version plus récente de l'app : mettez d'abord l'app à jour."
+            val isSqlite = newDb.inputStream().use { it.read(header) == 15 } && String(header) == "SQLite format 3"
+            if (!isSqlite) return "Ce fichier n'est pas une sauvegarde de la caisse (fichier .db attendu)."
+            val problem = try {
+                checkBackup(newDb)
+            } catch (e: SQLiteException) {
+                "Sauvegarde endommagée ou illisible : import annulé, aucune donnée modifiée."
+            }
+            if (problem != null) return problem
 
             helper.close() // la base sera rouverte (et mise à niveau si besoin) au prochain accès
             val previous = File(dbFile.parentFile, "caisse-avant-import.db")
             dbFile.copyTo(previous, overwrite = true)
-            File(dbFile.path + "-journal").delete()
+            val dbFiles = listOf(dbFile) + listOf("-journal", "-wal", "-shm").map { File(dbFile.path + it) }
+            dbFiles.drop(1).forEach { it.delete() }
             try {
                 newDb.copyTo(dbFile, overwrite = true)
+                db.log(ADMIN, "Sauvegarde importée") // ouvre (et met à niveau) la nouvelle base
             } catch (e: Exception) {
-                previous.copyTo(dbFile, overwrite = true) // échec de copie : on remet l'ancienne base
-                throw e
+                // Copie ou ouverture impossible : on remet l'ancienne base.
+                helper.close()
+                dbFiles.forEach { it.delete() }
+                previous.copyTo(dbFile, overwrite = true)
+                return "Import impossible, données d'origine conservées : ${e.message}"
             }
-            imagesDir.mkdirs()
             // shortcut: les chemins des photos sont absolus ; identiques tant que l'app garde le même identifiant (fr.caisse.cafe).
-            File(tmp, "images").listFiles()?.forEach { it.copyTo(File(imagesDir, it.name), overwrite = true) }
-            db.log(ADMIN, "Sauvegarde importée")
             return null
         } catch (e: Exception) {
             return "Import impossible : ${e.message}"
         } finally {
             tmp.deleteRecursively()
         }
+    }
+
+    /**
+     * Vérifie la copie d'une sauvegarde (intégrité, tables de la caisse, version), puis range ses photos
+     * dans le dossier de l'app et retire la table backup_images. Renvoie un message d'erreur, ou null.
+     */
+    private fun checkBackup(f: File): String? {
+        SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).use { b ->
+            val check = b.rawQuery("PRAGMA integrity_check", null).use { it.moveToFirst(); it.getString(0) }
+            if (check != "ok") return "Sauvegarde endommagée : import annulé, aucune donnée modifiée."
+            val tables = b.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
+                buildSet { while (c.moveToNext()) add(c.getString(0)) }
+            }
+            if (b.version < 1 || !tables.containsAll(listOf("clients", "products", "txns", "settings"))) {
+                return "Ce fichier n'est pas une sauvegarde de la caisse."
+            }
+            if (b.version > DB_VERSION) return "Cette sauvegarde vient d'une version plus récente de l'app : mettez d'abord l'app à jour."
+            if ("backup_images" in tables) {
+                imagesDir.mkdirs()
+                b.rawQuery("SELECT name, data FROM backup_images", null).use { c ->
+                    while (c.moveToNext()) {
+                        val name = c.getString(0)
+                        // Nom de fichier simple uniquement : rien ne peut s'écrire hors du dossier des photos.
+                        if (name.matches(Regex("""[\w-]+\.\w+"""))) File(imagesDir, name).writeBytes(c.getBlob(1))
+                    }
+                }
+                b.execSQL("DROP TABLE backup_images")
+            }
+        }
+        return null
     }
 
     private inline fun <T> tx(block: SQLiteDatabase.() -> T): T {
@@ -553,12 +582,23 @@ class Repository(context: Context) {
     fun cashBalance(to: Long = Long.MAX_VALUE): Long =
         db.scalar("SELECT SUM(amount) FROM cash_moves WHERE cancelled=0 AND ts<?", to)
 
-    /** Recomptage : enregistre l'écart (compté − théorique) pour que le solde devienne le montant compté. Renvoie l'écart. */
+    private fun SQLiteDatabase.cashCounted() =
+        scalar("SELECT COUNT(*) FROM cash_moves WHERE kind IN (?,?) AND cancelled=0", Cash.RECOMPTAGE, Cash.INITIAL) > 0
+
+    /** Vrai tant que la caisse n'a jamais été comptée : le prochain recomptage fixera le montant de départ. */
+    fun cashNeverCounted(): Boolean = !db.cashCounted()
+
+    /**
+     * Recomptage : enregistre l'écart (compté − théorique) pour que le solde devienne le montant compté. Renvoie l'écart.
+     * Le tout premier comptage est le montant de départ (« Solde initial ») : ni écart, ni alerte, ni bénéfice.
+     */
     fun recount(counted: Long, note: String?): Long = tx {
         val gap = counted - scalar("SELECT SUM(amount) FROM cash_moves WHERE cancelled=0")
-        insertCash(Cash.RECOMPTAGE, gap, note, counted = counted)
-        log(ADMIN, "Recomptage de la caisse", "${formatMoney(counted)} comptés, écart ${formatSigned(gap)}")
-        gap
+        val first = !cashCounted()
+        insertCash(if (first) Cash.INITIAL else Cash.RECOMPTAGE, gap, note, counted = counted)
+        if (first) log(ADMIN, "Montant de départ de la caisse", "${formatMoney(counted)} comptés")
+        else log(ADMIN, "Recomptage de la caisse", "${formatMoney(counted)} comptés, écart ${formatSigned(gap)}")
+        if (first) 0L else gap
     }
 
     private fun Cursor.toCash() = CashMove(getLong(0), getString(1), getLong(2), if (isNull(3)) null else getLong(3), str(4), getLong(5), getInt(6) == 1)
@@ -703,7 +743,8 @@ class Repository(context: Context) {
             total += l.unitPrice * l.qty
             val ref = l.refId?.let { id -> rawQuery("SELECT $refCols FROM product_refs WHERE id=?", args(id)).use { if (it.moveToFirst()) it.toRef() else null } }
             addStock(l.productId, l.qty, "Courses : " + (ref?.name ?: productName(l.productId)), l.unitPrice)
-            if (ref != null) execSQL("UPDATE product_refs SET cost=?, buy_count=buy_count+? WHERE id=?", arrayOf(l.unitPrice, l.qty, ref.id))
+            // buy_count = nombre d'achats (affiché « acheté N fois »), pas nombre d'unités
+            if (ref != null) execSQL("UPDATE product_refs SET cost=?, buy_count=buy_count+1 WHERE id=?", arrayOf(l.unitPrice, ref.id))
         }
         if (total != 0L) insertCash(Cash.COURSES, -total, "Courses (${lines.size} ligne(s))")
         log(ADMIN, "Courses validées", lines.joinToString(", ") { "${it.qty} × ${productName(it.productId)}" } + " · ${formatMoney(total)}")

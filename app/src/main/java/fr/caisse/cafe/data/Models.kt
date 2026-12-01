@@ -237,9 +237,12 @@ fun pinMatches(stored: String, pin: String): Boolean {
 private fun sha256(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-/** Coût moyen pondéré après une entrée en stock : (stock × coût moyen + qté × prix) / (stock + qté). */
+/**
+ * Coût moyen pondéré après une entrée en stock : (stock × coût moyen + qté × prix) / (stock + qté).
+ * Un coût moyen à 0 veut dire « inconnu » : le stock existant prend alors le prix de cet achat (sinon il compterait comme gratuit).
+ */
 fun weightedAverageCost(stock: Int, avgCost: Long, qty: Int, unitCost: Long): Long {
-    val base = stock.coerceAtLeast(0)
+    val base = if (avgCost > 0) stock.coerceAtLeast(0) else 0
     return if (base + qty <= 0) unitCost else (base * avgCost + qty * unitCost) / (base + qty)
 }
 
