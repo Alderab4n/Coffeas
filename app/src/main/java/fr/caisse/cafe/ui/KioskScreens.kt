@@ -4,8 +4,12 @@ package fr.caisse.cafe.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -159,22 +163,55 @@ fun HomeScreen(clients: List<Client>, appearance: Appearance, onClient: (Client)
 
 @Composable
 private fun ClientCard(c: Client, onClick: () -> Unit) {
-    ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        // La photo occupe toute la largeur de la case (format carré), le nom et le solde dessous.
-        AvatarFill(c.name, c.image, Modifier.fillMaxWidth().aspectRatio(1f))
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text(
-                c.name, style = MaterialTheme.typography.titleMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                formatMoney(c.balance), style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold, color = balanceColor(c.balance),
-            )
+    val img = rememberImage(c.image)
+    ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth().height(200.dp)) {
+        if (img == null) {
+            // Sans photo : comme avant, initiales au centre, nom et solde dessous, dans la case.
+            Column(
+                Modifier.fillMaxSize().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Avatar(c.name, null, 72.dp)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    c.name, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    formatMoney(c.balance), style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold, color = balanceColor(c.balance),
+                )
+            }
+        } else {
+            // Avec photo : elle remplit toute la case, le nom et le solde sont posés dessus.
+            Box(Modifier.fillMaxSize()) {
+                Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                Box(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(110.dp)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f)))),
+                )
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        c.name, style = MaterialTheme.typography.titleMedium, color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    // Pastille claire pour que la couleur du solde reste lisible sur la photo.
+                    Surface(shape = RoundedCornerShape(50), color = Color.White.copy(alpha = 0.92f)) {
+                        Text(
+                            formatMoney(c.balance), style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold, color = balanceColor(c.balance),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

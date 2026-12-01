@@ -2,11 +2,19 @@
 
 package fr.caisse.cafe.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
-import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -112,45 +120,47 @@ fun Avatar(name: String, image: String? = null, size: Dp = 56.dp) {
     }
 }
 
-/** Photo (ou initiales sur fond coloré) qui remplit toute la zone donnée par [modifier]. */
-@Composable
-fun AvatarFill(name: String, image: String?, modifier: Modifier = Modifier) {
-    val img = rememberImage(image)
-    if (img != null) {
-        Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
-        return
-    }
-    val initials = name.split(" ", "-").filter { it.isNotBlank() }.take(2)
-        .joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
-    Box(
-        modifier.background(avatarColors[(name.hashCode() and 0x7fffffff) % avatarColors.size]),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 48.sp)
-    }
-}
-
 // ---------- Bandeau ----------
 
-/** Message personnalisé défilant, affiché dans la barre du haut entre le nom et les icônes. */
-@OptIn(ExperimentalFoundationApi::class)
+/**
+ * Message personnalisé affiché dans la barre du haut entre le nom et les icônes.
+ * Il défile en continu de droite à gauche, quelle que soit sa longueur.
+ */
 @Composable
 fun BannerStrip(text: String, modifier: Modifier = Modifier) {
     if (text.isBlank()) return
+    val message = text.trim().replace('\n', ' ')
     Surface(
         shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         modifier = modifier,
     ) {
-        Text(
-            text.trim().replace('\n', ' '),
-            maxLines = 1,
-            style = MaterialTheme.typography.titleMedium,
-            modifier = Modifier
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-                .basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_000, spacing = MarqueeSpacing(48.dp)),
-        )
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp).clipToBounds()) {
+            val boxWidth = constraints.maxWidth.toFloat()
+            val speed = with(LocalDensity.current) { 70.dp.toPx() } // pixels par seconde
+            var textWidth by remember(message) { mutableFloatStateOf(0f) }
+            val offset = remember(message) { Animatable(boxWidth) }
+            LaunchedEffect(message, boxWidth, textWidth) {
+                if (textWidth <= 0f || boxWidth <= 0f) return@LaunchedEffect
+                while (true) {
+                    offset.snapTo(boxWidth)
+                    val millis = ((boxWidth + textWidth) / speed * 1000).toInt()
+                    offset.animateTo(-textWidth, tween(millis, easing = LinearEasing))
+                }
+            }
+            Text(
+                message,
+                maxLines = 1,
+                softWrap = false,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .padding(vertical = 6.dp)
+                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                    .onSizeChanged { textWidth = it.width.toFloat() }
+                    .graphicsLayer { translationX = offset.value },
+            )
+        }
     }
 }
 
