@@ -406,6 +406,7 @@ class Repository(context: Context) {
             iconImage = setting("icon_image", "").ifEmpty { null },
             bgColor = setting("bg_color", "").toLongOrNull(),
             bgImage = setting("bg_image", "").ifEmpty { null },
+            banner = setting("banner", ""),
         )
     }
 
@@ -415,6 +416,7 @@ class Repository(context: Context) {
         setSetting("icon_image", a.iconImage ?: "")
         setSetting("bg_color", a.bgColor?.toString() ?: "")
         setSetting("bg_image", a.bgImage ?: "")
+        setSetting("banner", a.banner)
         log(ADMIN, "Apparence modifiée", a.name)
     }
 
@@ -497,6 +499,13 @@ class Repository(context: Context) {
         log(ADMIN, "Compte supprimé", name)
         updateChampions()
         true
+    }
+
+    /** Remet un compte désactivé sur la tablette, avec son solde et son historique. */
+    fun reactivateClient(id: Long) = tx {
+        update("clients", ContentValues().apply { put("active", 1) }, "id=?", args(id))
+        log(ADMIN, "Compte réactivé", client(id)?.name ?: "?")
+        updateChampions()
     }
 
     /**

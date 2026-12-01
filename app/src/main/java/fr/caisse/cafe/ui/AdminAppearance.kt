@@ -80,6 +80,7 @@ fun AppearanceSection(vm: AppViewModel) {
     }
     var bgColor by remember(current) { mutableStateOf(current.bgColor ?: palette[0]) }
     var bgImage by remember(current) { mutableStateOf(current.bgImage) }
+    var banner by remember(current) { mutableStateOf(current.banner) }
 
     val draft = Appearance(
         name = name.trim().ifEmpty { "Caisse café" },
@@ -87,6 +88,7 @@ fun AppearanceSection(vm: AppViewModel) {
         iconImage = iconImage,
         bgColor = if (bgMode == 1) bgColor else null,
         bgImage = if (bgMode == 2) bgImage else null,
+        banner = banner.trim(),
     )
 
     Column(
@@ -104,9 +106,15 @@ fun AppearanceSection(vm: AppViewModel) {
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            draft.name, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f),
+                            draft.name, style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.weight(1f, fill = draft.banner.isBlank()),
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
+                        if (draft.banner.isNotBlank()) {
+                            Spacer(Modifier.width(12.dp))
+                            BannerStrip(draft.banner, Modifier.weight(2f))
+                            Spacer(Modifier.width(12.dp))
+                        }
                         AppLogo(draft, 36.dp)
                         Text("  ⚙", fontSize = 20.sp)
                     }
@@ -117,6 +125,19 @@ fun AppearanceSection(vm: AppViewModel) {
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         Text("Nom de la caisse", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(name, { name = it.take(40) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        Text("Bandeau d'information (en haut de l'accueil)", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            banner, { banner = it.take(200) },
+            placeholder = { Text("Ex. : Nouveau : thé glacé au frigo ! 🧊") },
+            supportingText = { Text("Le message défile entre le nom et les icônes. Laissez vide pour masquer le bandeau.") },
+            trailingIcon = {
+                if (banner.isNotEmpty()) TextButton(onClick = { banner = "" }) { Text("Effacer") }
+            },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
         Text("Icône (en haut à droite de l'accueil)", style = MaterialTheme.typography.titleMedium)

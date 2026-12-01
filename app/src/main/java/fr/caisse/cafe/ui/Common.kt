@@ -2,8 +2,19 @@
 
 package fr.caisse.cafe.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -83,8 +94,8 @@ fun CaisseTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun balanceColor(cents: Long): Color = when {
-    cents < 0 -> MaterialTheme.colorScheme.error
-    cents < 200 -> Color(0xFFE65100)
+    cents < 0 -> Color(0xFFB71C1C) // négatif : rouge foncé
+    cents < 200 -> Color(0xFFEC407A) // solde bas : rose
     else -> MaterialTheme.colorScheme.tertiary
 }
 
@@ -109,6 +120,50 @@ fun Avatar(name: String, image: String? = null, size: Dp = 56.dp) {
         contentAlignment = Alignment.Center,
     ) {
         Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.38f).sp)
+    }
+}
+
+// ---------- Bandeau ----------
+
+/**
+ * Message personnalisé affiché dans la barre du haut entre le nom et les icônes.
+ * Il défile en continu de droite à gauche, quelle que soit sa longueur.
+ */
+@Composable
+fun BannerStrip(text: String, modifier: Modifier = Modifier) {
+    if (text.isBlank()) return
+    val message = text.trim().replace('\n', ' ')
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = modifier,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp).clipToBounds()) {
+            val boxWidth = constraints.maxWidth.toFloat()
+            val speed = with(LocalDensity.current) { 70.dp.toPx() } // pixels par seconde
+            var textWidth by remember(message) { mutableFloatStateOf(0f) }
+            val offset = remember(message) { Animatable(boxWidth) }
+            LaunchedEffect(message, boxWidth, textWidth) {
+                if (textWidth <= 0f || boxWidth <= 0f) return@LaunchedEffect
+                while (true) {
+                    offset.snapTo(boxWidth)
+                    val millis = ((boxWidth + textWidth) / speed * 1000).toInt()
+                    offset.animateTo(-textWidth, tween(millis, easing = LinearEasing))
+                }
+            }
+            Text(
+                message,
+                maxLines = 1,
+                softWrap = false,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier
+                    .padding(vertical = 6.dp)
+                    .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                    .onSizeChanged { textWidth = it.width.toFloat() }
+                    .graphicsLayer { translationX = offset.value },
+            )
+        }
     }
 }
 

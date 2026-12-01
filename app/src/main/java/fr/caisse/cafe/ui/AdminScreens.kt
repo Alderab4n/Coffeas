@@ -35,6 +35,7 @@ import java.util.Locale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Box
@@ -307,6 +308,8 @@ private fun <T> List<T>.swapped(i: Int, d: Int): List<T> = toMutableList().also 
 @Composable
 private fun ClientsTab(vm: AppViewModel) {
     val clients by vm.clients.collectAsState()
+    val allClients by vm.allClients.collectAsState()
+    val inactive = allClients.filter { !it.active }
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<Client?>(null) }
@@ -314,6 +317,7 @@ private fun ClientsTab(vm: AppViewModel) {
     val version by vm.version.collectAsState()
     var blocked by remember { mutableStateOf<Set<Long>>(emptySet()) }
     LaunchedEffect(version) { blocked = vm.read { blockedClients() } }
+    var showInactive by rememberSaveable { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 96.dp)) {
@@ -354,6 +358,43 @@ private fun ClientsTab(vm: AppViewModel) {
                     modifier = Modifier.clickable(onClickLabel = "Modifier") { editing = c },
                 )
                 HorizontalDivider()
+            }
+            if (inactive.isNotEmpty()) {
+                item(key = "inactive-header") {
+                    ListItem(
+                        headlineContent = {
+                            Text("Comptes désactivés (${inactive.size})", style = MaterialTheme.typography.titleMedium)
+                        },
+                        supportingContent = { Text("Masqués sur la tablette ; leur historique est conservé.") },
+                        trailingContent = {
+                            Icon(
+                                if (showInactive) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (showInactive) "Replier" else "Déplier",
+                            )
+                        },
+                        modifier = Modifier.padding(top = 16.dp).clickable { showInactive = !showInactive },
+                    )
+                    HorizontalDivider()
+                }
+                if (showInactive) {
+                    items(inactive, key = { "off" + it.id }) { c ->
+                        ListItem(
+                            leadingContent = {
+                                Box(Modifier.alpha(0.5f)) { Avatar(c.name, c.image, 40.dp) }
+                            },
+                            headlineContent = { Text(c.name, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                            supportingContent = {
+                                Text(formatMoney(c.balance), color = balanceColor(c.balance))
+                            },
+                            trailingContent = {
+                                OutlinedButton(onClick = { scope.launch { vm.write { reactivateClient(c.id) } } }) {
+                                    Text("Réactiver")
+                                }
+                            },
+                        )
+                        HorizontalDivider()
+                    }
+                }
             }
         }
         ExtendedFloatingActionButton(
@@ -461,7 +502,8 @@ private fun ClientDialog(
                 Text(
                     (if (deleteBlocker == null) "Ce compte n'a aucune opération : il sera supprimé définitivement."
                     else "Ce compte ne peut pas être supprimé car $deleteBlocker. Il sera désactivé : " +
-                        "il disparaît de la tablette et son historique est conservé.") +
+                        "il disparaît de la tablette, son historique est conservé et il pourra être réactivé " +
+                        "depuis la section « Comptes désactivés ».") +
                         if (client.balance != 0L) "\n\nAttention : il reste ${formatMoney(client.balance)} sur ce compte " +
                             "(à rembourser ou à récupérer)." else ""
                 )
@@ -675,7 +717,7 @@ private fun OperationsHistory(vm: AppViewModel) {
                     DropdownMenuItem(text = { Text("Tous les comptes") }, onClick = { filter = null; menuOpen = false })
                     allClients.forEach { c ->
                         DropdownMenuItem(
-                            text = { Text(c.name + if (c.active) "" else " (supprimé)") },
+                            text = { Text(c.name + if (c.active) "" else " (désactivé)") },
                             onClick = { filter = c; menuOpen = false },
                         )
                     }
