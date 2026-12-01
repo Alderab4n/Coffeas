@@ -5,6 +5,7 @@ package fr.caisse.cafe.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -104,8 +105,20 @@ fun HomeScreen(clients: List<Client>, appearance: Appearance, onClient: (Client)
             topBar = {
                 TopAppBar(
                     colors = translucentBar(),
-                    title = { Text(appearance.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                appearance.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            if (appearance.banner.isNotBlank()) {
+                                Spacer(Modifier.width(16.dp))
+                                BannerStrip(appearance.banner, Modifier.weight(2f))
+                            }
+                        }
+                    },
                     actions = {
+                        Spacer(Modifier.width(12.dp))
                         AppLogo(appearance, 40.dp)
                         Spacer(Modifier.width(4.dp))
                         IconButton(onClick = onAdmin) { Icon(Icons.Default.Settings, contentDescription = "Administration") }
@@ -147,12 +160,12 @@ fun HomeScreen(clients: List<Client>, appearance: Appearance, onClient: (Client)
 @Composable
 private fun ClientCard(c: Client, onClick: () -> Unit) {
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+        // La photo occupe toute la largeur de la case (format carré), le nom et le solde dessous.
+        AvatarFill(c.name, c.image, Modifier.fillMaxWidth().aspectRatio(1f))
         Column(
-            Modifier.fillMaxWidth().padding(vertical = 20.dp, horizontal = 12.dp),
+            Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Avatar(c.name, c.image)
-            Spacer(Modifier.height(10.dp))
             Text(
                 c.name, style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,

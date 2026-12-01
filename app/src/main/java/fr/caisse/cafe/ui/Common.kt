@@ -2,8 +2,11 @@
 
 package fr.caisse.cafe.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.MarqueeSpacing
 import androidx.compose.foundation.background
+import androidx.compose.foundation.basicMarquee
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -80,8 +83,8 @@ fun CaisseTheme(content: @Composable () -> Unit) {
 
 @Composable
 fun balanceColor(cents: Long): Color = when {
-    cents < 0 -> MaterialTheme.colorScheme.error
-    cents < 200 -> Color(0xFFE65100)
+    cents < 0 -> Color(0xFFB71C1C) // négatif : rouge foncé
+    cents < 200 -> Color(0xFFEC407A) // solde bas : rose
     else -> MaterialTheme.colorScheme.tertiary
 }
 
@@ -106,6 +109,48 @@ fun Avatar(name: String, image: String? = null, size: Dp = 56.dp) {
         contentAlignment = Alignment.Center,
     ) {
         Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.38f).sp)
+    }
+}
+
+/** Photo (ou initiales sur fond coloré) qui remplit toute la zone donnée par [modifier]. */
+@Composable
+fun AvatarFill(name: String, image: String?, modifier: Modifier = Modifier) {
+    val img = rememberImage(image)
+    if (img != null) {
+        Image(img, contentDescription = null, contentScale = ContentScale.Crop, modifier = modifier)
+        return
+    }
+    val initials = name.split(" ", "-").filter { it.isNotBlank() }.take(2)
+        .joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
+    Box(
+        modifier.background(avatarColors[(name.hashCode() and 0x7fffffff) % avatarColors.size]),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(initials, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 48.sp)
+    }
+}
+
+// ---------- Bandeau ----------
+
+/** Message personnalisé défilant, affiché dans la barre du haut entre le nom et les icônes. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun BannerStrip(text: String, modifier: Modifier = Modifier) {
+    if (text.isBlank()) return
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        modifier = modifier,
+    ) {
+        Text(
+            text.trim().replace('\n', ' '),
+            maxLines = 1,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier
+                .padding(horizontal = 16.dp, vertical = 6.dp)
+                .basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_000, spacing = MarqueeSpacing(48.dp)),
+        )
     }
 }
 

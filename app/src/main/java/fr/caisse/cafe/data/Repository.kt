@@ -305,6 +305,7 @@ class Repository(context: Context) {
             iconImage = setting("icon_image", "").ifEmpty { null },
             bgColor = setting("bg_color", "").toLongOrNull(),
             bgImage = setting("bg_image", "").ifEmpty { null },
+            banner = setting("banner", ""),
         )
     }
 
@@ -314,6 +315,7 @@ class Repository(context: Context) {
         setSetting("icon_image", a.iconImage ?: "")
         setSetting("bg_color", a.bgColor?.toString() ?: "")
         setSetting("bg_image", a.bgImage ?: "")
+        setSetting("banner", a.banner)
     }
 
     // ---------- Comptes ----------
@@ -371,6 +373,11 @@ class Repository(context: Context) {
     /** Le compte disparaît de la tablette mais son historique est conservé. */
     fun deactivateClient(id: Long) {
         db.update("clients", ContentValues().apply { put("active", 0) }, "id=?", args(id))
+    }
+
+    /** Remet un compte désactivé sur la tablette, avec son solde et son historique. */
+    fun reactivateClient(id: Long) {
+        db.update("clients", ContentValues().apply { put("active", 1) }, "id=?", args(id))
     }
 
     /**

@@ -83,6 +83,8 @@ data class Appearance(
     /** Couleur ARGB du fond, ou null. */
     val bgColor: Long? = null,
     val bgImage: String? = null,
+    /** Message défilant affiché dans la barre du haut de l'accueil ; vide = pas de bandeau. */
+    val banner: String = "",
 )
 
 fun ruleDescription(b: Badge, productName: String? = null): String = when (b.ruleType) {
