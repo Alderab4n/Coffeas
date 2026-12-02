@@ -80,6 +80,7 @@ import fr.caisse.cafe.AppViewModel
 import fr.caisse.cafe.data.PriceChange
 import fr.caisse.cafe.data.Product
 import fr.caisse.cafe.data.ProductRef
+import fr.caisse.cafe.data.StockLot
 import fr.caisse.cafe.data.StockMove
 import fr.caisse.cafe.data.formatDate
 import fr.caisse.cafe.data.formatMoney
@@ -269,16 +270,21 @@ private fun ProductPage(vm: AppViewModel, productId: Long?, onDone: () -> Unit) 
     var qty by remember(product?.id) { mutableStateOf((product?.stock ?: 0).coerceAtLeast(0).toString()) }
     var low by remember(product?.id) { mutableStateOf((product?.lowStock ?: 3).toString()) }
     var add by remember { mutableStateOf("") }
+    var buyPrice by remember(product?.id) { mutableStateOf("") }
+    var lots by remember { mutableStateOf<List<StockLot>>(emptyList()) }
     var refs by remember { mutableStateOf<List<ProductRef>>(emptyList()) }
     var editingRef by remember { mutableStateOf<ProductRef?>(null) }
     var deletingRef by remember { mutableStateOf<ProductRef?>(null) }
     var deleteBlocker by remember { mutableStateOf<String?>("vérification…") }
     var confirmDelete by remember { mutableStateOf(false) }
     val cents = parseMoney(price)
-    val valid = name.isNotBlank() && cents != null && cents > 0 && (!track || (qty.toIntOrNull() != null && low.toIntOrNull() != null))
+    val buyCents = if (buyPrice.isBlank()) null else parseMoney(buyPrice)
+    val valid = name.isNotBlank() && cents != null && cents > 0 && (!track || (qty.toIntOrNull() != null && low.toIntOrNull() != null)) &&
+        (buyPrice.isBlank() || buyCents != null)
 
     LaunchedEffect(product?.id, version) {
         if (product != null) {
+            lots = vm.read { lots(product.id) }
             refs = vm.read { productRefs(product.id) }
             deleteBlocker = vm.read { productDeleteBlocker(product.id) }
         }
@@ -291,9 +297,9 @@ private fun ProductPage(vm: AppViewModel, productId: Long?, onDone: () -> Unit) 
                 scope.launch {
                     vm.write {
                         val id = saveProduct(product?.id, name.trim(), cents!!, emoji.trim(), active, image)
-                        setStock(id, if (track) qty.toInt() else null, low.toIntOrNull() ?: 3)
+                        setStock(id, if (track) qty.toInt() else null, low.toIntOrNull() ?: 3, buyCents)
                         val a = add.toIntOrNull() ?: 0
-                        if (track && a > 0) restock(id, a)
+                        if (track && a > 0) restock(id, a, buyCents)
                     }
                     onDone()
                 }
@@ -336,9 +342,20 @@ private fun ProductPage(vm: AppViewModel, productId: Long?, onDone: () -> Unit) 
                 QtyField(qty, { qty = it }, "Quantité en stock")
                 QtyField(low, { low = it }, "Seuil « à racheter »")
                 QtyField(add, { add = it }, "Réappro manuel : quantité ajoutée")
+                MoneyField(buyPrice, { buyPrice = it }, "Prix d'achat unitaire (facultatif)")
+                Text(
+                    "Pour le stock de départ, une quantité ajoutée ou le réappro manuel. Vide = dernier prix d'achat connu.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            if (product != null && product.avgCost > 0) {
-                Text("Coût moyen d'une unité : ${formatMoney(product.avgCost)}", style = MaterialTheme.typography.bodySmall)
+            if (lots.isNotEmpty()) {
+                Text("Lots en stock (le plus ancien est vendu en premier)", style = MaterialTheme.typography.titleSmall)
+                lots.forEach { l ->
+                    Text(
+                        "${l.qtyLeft} × ${l.unitCost?.let { formatMoney(it) } ?: "prix d'achat inconnu"} · ${l.source} · ${formatDate(l.ts).substringBefore(' ')}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
             }
         }
 
@@ -426,14 +443,20 @@ private fun PriceDetailPage(vm: AppViewModel, productId: Long) {
     val scope = rememberCoroutineScope()
     val p = all.firstOrNull { it.id == productId } ?: return
     var history by remember { mutableStateOf<List<PriceChange>>(emptyList()) }
+    var nextLot by remember { mutableStateOf<StockLot?>(null) }
     var newPrice by remember(p.price) { mutableStateOf(plainMoney(p.price)) }
-    LaunchedEffect(productId, version) { history = vm.read { priceHistory(productId) } }
+    LaunchedEffect(productId, version) {
+        history = vm.read { priceHistory(productId) }
+        nextLot = vm.read { lots(productId).firstOrNull() }
+    }
     val cents = parseMoney(newPrice)
 
     FullPage {
         SectionCard("Prix de vente actuel") {
             Text(formatMoney(p.price), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            if (p.avgCost > 0) Text("Coût moyen d'une unité : ${formatMoney(p.avgCost)} · marge par unité : ${formatMoney(p.price - p.avgCost)}")
+            nextLot?.unitCost?.let { c ->
+                Text("Prix d'achat de la prochaine unité vendue : ${formatMoney(c)} · marge sur cette unité : ${formatMoney(p.price - c)}")
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 MoneyField(newPrice, { newPrice = it }, "Nouveau prix de vente", Modifier.weight(1f))
                 Button(enabled = cents != null && cents > 0 && cents != p.price, onClick = {

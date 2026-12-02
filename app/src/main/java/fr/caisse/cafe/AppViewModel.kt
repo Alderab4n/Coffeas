@@ -9,10 +9,13 @@ import fr.caisse.cafe.data.Client
 import fr.caisse.cafe.data.Product
 import fr.caisse.cafe.data.Repository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -40,8 +43,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val appearance: StateFlow<Appearance> = _appearance
     val badges: StateFlow<List<Badge>> = _badges
 
+    /** Les écritures et la sauvegarde automatique ne se croisent jamais (ex. pas de sauvegarde pendant un import). */
+    private val writeLock = Mutex()
+
     init {
         viewModelScope.launch { reload() }
+        // Sauvegarde automatique : vérifiée au lancement puis chaque minute (18 h, ou dès le lancement si 18 h a été manqué).
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                val wait = try {
+                    if (writeLock.withLock { repo.autoBackupIfDue() }) reload()
+                    60_000L
+                } catch (e: Exception) {
+                    30 * 60_000L // échec (stockage plein…) : nouvel essai dans 30 min, sans remplir le journal
+                }
+                delay(wait)
+            }
+        }
     }
 
     private suspend fun reload() = withContext(Dispatchers.IO) {
@@ -60,7 +78,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Écriture en base puis rafraîchissement de l'écran. */
     suspend fun <T> write(block: Repository.() -> T): T {
-        val r = read(block)
+        val r = writeLock.withLock { read(block) }
         reload()
         return r
     }

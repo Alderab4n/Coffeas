@@ -2,7 +2,11 @@ package fr.caisse.cafe
 
 import fr.caisse.cafe.data.newPinHash
 import fr.caisse.cafe.data.pinMatches
-import fr.caisse.cafe.data.weightedAverageCost
+import fr.caisse.cafe.data.FifoTake
+import fr.caisse.cafe.data.StockLot
+import fr.caisse.cafe.data.fifoTake
+import fr.caisse.cafe.data.autoBackupDue
+import fr.caisse.cafe.data.lastBackupSlot
 import fr.caisse.cafe.data.championOf
 import fr.caisse.cafe.data.PinCheck
 import fr.caisse.cafe.data.PinState
@@ -16,13 +20,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TicketParserTest {
-    @Test fun coutMoyenPondere() {
-        // 10 unités à 0,40 € en stock + 20 achetées à 0,55 € → 0,50 €
-        assertEquals(50L, weightedAverageCost(10, 40, 20, 55))
-        // stock vide ou négatif : le prix d'achat devient le coût moyen
-        assertEquals(55L, weightedAverageCost(-3, 40, 6, 55))
-        // stock existant au coût inconnu (0) : il ne compte pas comme gratuit → 0,60 € et non 0,45 €
-        assertEquals(60L, weightedAverageCost(2, 0, 6, 60))
+    @Test fun sauvegardeAutomatique() {
+        fun t(day: Int, h: Int, m: Int = 0) = java.util.Calendar.getInstance().apply { set(2026, 11, day, h, m, 0); set(java.util.Calendar.MILLISECOND, 0) }.timeInMillis
+        assertFalse(autoBackupDue(t(1, 18), t(2, 17, 59)))  // celle d'hier 18 h suffit jusqu'à 18 h
+        assertTrue(autoBackupDue(t(1, 18), t(2, 18)))       // 18 h : sauvegarde du jour
+        assertFalse(autoBackupDue(t(2, 18, 1), t(2, 23)))   // déjà faite aujourd'hui
+        assertTrue(autoBackupDue(t(1, 9), t(2, 8)))         // tablette éteinte hier à 18 h : rattrapée au lancement
+        assertTrue(autoBackupDue(0, t(2, 8)))               // jamais faite
+        assertEquals(t(1, 18), lastBackupSlot(t(2, 10)))
+    }
+
+    @Test fun peps() {
+        val lots = listOf(StockLot(1, 10, 40, 1, "a"), StockLot(2, 20, 55, 2, "b"))
+        // 5 barres : toutes prises dans le lot le plus ancien, à 0,40 €
+        assertEquals(FifoTake(listOf(1L to 5), 200, 0), fifoTake(lots, 5))
+        // 12 barres : 10 à 0,40 € puis 2 à 0,55 €
+        assertEquals(FifoTake(listOf(1L to 10, 2L to 2), 510, 0), fifoTake(lots, 12))
+        // les lots vides sont sautés
+        assertEquals(FifoTake(listOf(2L to 1), 55, 0), fifoTake(listOf(StockLot(1, 0, 40, 1, "a"), StockLot(2, 20, 55, 2, "b")), 1))
+        // lot au coût inconnu et stock insuffisant : unités sans coût connu
+        assertEquals(FifoTake(listOf(3L to 2), 0, 5), fifoTake(listOf(StockLot(3, 2, null, 0, "x")), 5))
     }
 
     @Test fun couleurHexadecimale() {

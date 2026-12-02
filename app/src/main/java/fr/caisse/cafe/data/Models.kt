@@ -5,6 +5,7 @@ import java.math.RoundingMode
 import java.security.MessageDigest
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -29,8 +30,6 @@ data class Product(
     val stock: Int? = null,
     /** Seuil d'alerte « à racheter ». */
     val lowStock: Int = 3,
-    /** Coût moyen pondéré d'une unité en stock (centimes). */
-    val avgCost: Long = 0,
 ) {
     val soldOut: Boolean get() = stock != null && stock <= 0
     val low: Boolean get() = stock != null && stock <= lowStock
@@ -237,19 +236,52 @@ fun pinMatches(stored: String, pin: String): Boolean {
 private fun sha256(s: String): String =
     MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 
-/**
- * Coût moyen pondéré après une entrée en stock : (stock × coût moyen + qté × prix) / (stock + qté).
- * Un coût moyen à 0 veut dire « inconnu » : le stock existant prend alors le prix de cet achat (sinon il compterait comme gratuit).
- */
-fun weightedAverageCost(stock: Int, avgCost: Long, qty: Int, unitCost: Long): Long {
-    val base = if (avgCost > 0) stock.coerceAtLeast(0) else 0
-    return if (base + qty <= 0) unitCost else (base * avgCost + qty * unitCost) / (base + qty)
+/** Sauvegarde automatique : tous les jours à 18 h, dans Téléchargements/Sauvegardes caisse, les 3 dernières gardées. */
+const val AUTO_BACKUP_HOUR = 18
+const val AUTO_BACKUPS_KEPT = 3
+const val AUTO_BACKUP_DIR = "Sauvegardes caisse"
+
+/** Dernier créneau de sauvegarde automatique passé à [now] : aujourd'hui 18 h, sinon hier 18 h. */
+fun lastBackupSlot(now: Long): Long {
+    val c = Calendar.getInstance().apply {
+        timeInMillis = now
+        set(Calendar.HOUR_OF_DAY, AUTO_BACKUP_HOUR); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    if (c.timeInMillis > now) c.add(Calendar.DAY_OF_MONTH, -1)
+    return c.timeInMillis
+}
+
+/** Sauvegarde due si la dernière date d'avant le dernier créneau de 18 h (créneau manqué : rattrapé dès que l'app tourne). */
+fun autoBackupDue(lastBackup: Long, now: Long): Boolean = lastBackup < lastBackupSlot(now)
+
+/** Lot de stock : unités entrées ensemble au même prix d'achat ([unitCost] null = inconnu). */
+data class StockLot(val id: Long, val qtyLeft: Int, val unitCost: Long?, val ts: Long, val source: String)
+
+/** Résultat d'une sortie PEPS : unités prises par lot, coût connu, unités sans coût connu (lot inconnu ou stock manquant). */
+data class FifoTake(val uses: List<Pair<Long, Int>>, val cost: Long, val missing: Int)
+
+/** PEPS (premier entré, premier sorti) : prend [qty] unités dans [lots], du plus ancien au plus récent. */
+fun fifoTake(lots: List<StockLot>, qty: Int): FifoTake {
+    var left = qty
+    var cost = 0L
+    var missing = 0
+    val uses = buildList {
+        for (l in lots) {
+            if (left <= 0) break
+            val t = minOf(l.qtyLeft, left)
+            if (t <= 0) continue
+            add(l.id to t)
+            left -= t
+            if (l.unitCost == null) missing += t else cost += t * l.unitCost
+        }
+    }
+    return FifoTake(uses, cost, missing + left.coerceAtLeast(0))
 }
 
 /**
- * Bénéfice d'une période. [sales] = ventes ; [cost] = coût moyen des unités vendues ;
- * [salesWithoutCost] = ventes de produits sans coût connu (comptées sans coût) ;
- * [inventoryLoss] = valeur des écarts d'inventaire au coût moyen (positif = disparu) ;
+ * Bénéfice d'une période. [sales] = ventes ; [cost] = prix d'achat réels des unités vendues (PEPS) ;
+ * [salesWithoutCost] = ventes d'unités sans prix d'achat connu (comptées sans coût) ;
+ * [inventoryLoss] = valeur des écarts d'inventaire au prix d'achat (positif = disparu) ;
  * [cashGap] = écarts de recomptage de la caisse (positif = trop en caisse).
  */
 data class Profit(val sales: Long, val cost: Long, val salesWithoutCost: Long, val inventoryLoss: Long, val cashGap: Long) {

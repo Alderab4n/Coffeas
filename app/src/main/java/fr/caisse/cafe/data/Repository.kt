@@ -13,7 +13,16 @@ import java.util.Date
 import java.util.Locale
 
 private const val DB_NAME = "caisse.db"
-private const val DB_VERSION = 6
+private const val DB_VERSION = 7
+
+/** Nouveau lot de stock ([unitCost] null = prix d'achat inconnu). */
+private fun insertLot(db: SQLiteDatabase, productId: Long, qty: Int, unitCost: Long?, ts: Long, source: String) {
+    db.insert("stock_lots", null, ContentValues().apply {
+        put("product_id", productId); put("qty_left", qty)
+        if (unitCost == null) putNull("unit_cost") else put("unit_cost", unitCost)
+        put("ts", ts); put("source", source)
+    })
+}
 
 private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -60,6 +69,7 @@ private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         upgradeTo4(db)
         upgradeTo5(db)
         upgradeTo6(db)
+        upgradeTo7(db)
 
         // Produits de base de la popote (prix de l'ancien Excel ; café à ajuster dans l'onglet Prix).
         listOf(
@@ -123,6 +133,54 @@ private class Db(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         if (oldVersion < 4) upgradeTo4(db)
         if (oldVersion < 5) upgradeTo5(db)
         if (oldVersion < 6) upgradeTo6(db)
+        if (oldVersion < 7) upgradeTo7(db)
+    }
+
+    /** v7 : coût des ventes en PEPS (lots de stock) ; coût exact mémorisé sur chaque vente et chaque écart d'inventaire. */
+    private fun upgradeTo7(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE stock_lots(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                product_id INTEGER NOT NULL,
+                qty_left INTEGER NOT NULL,
+                unit_cost INTEGER,
+                ts INTEGER NOT NULL,
+                source TEXT NOT NULL)"""
+        )
+        db.execSQL("CREATE INDEX idx_lots_product ON stock_lots(product_id, ts)")
+        // Lots d'où viennent les unités d'une vente, pour les y remettre si elle est annulée.
+        db.execSQL("CREATE TABLE lot_uses(txn_id INTEGER NOT NULL, lot_id INTEGER NOT NULL, qty INTEGER NOT NULL)")
+        db.execSQL("CREATE INDEX idx_lot_uses_txn ON lot_uses(txn_id)")
+        db.execSQL("ALTER TABLE txns ADD COLUMN cost INTEGER")
+        db.execSQL("ALTER TABLE txns ADD COLUMN cost_missing INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE stock_moves ADD COLUMN cost INTEGER")
+        // Données existantes : les ventes gardent le coût déjà enregistré, les écarts d'inventaire sont valorisés comme avant.
+        db.execSQL(
+            "UPDATE txns SET cost=qty*COALESCE(unit_cost,0), cost_missing=CASE WHEN COALESCE(unit_cost,0)=0 THEN qty ELSE 0 END " +
+                "WHERE kind='${Kind.CONSO}'"
+        )
+        db.execSQL("UPDATE stock_moves SET cost=-delta*COALESCE((SELECT avg_cost FROM products p WHERE p.id=stock_moves.product_id),0) WHERE reason='Inventaire'")
+        // Lots du stock actuel : en PEPS, il reste les unités achetées le plus récemment.
+        db.rawQuery("SELECT id, stock, avg_cost FROM products WHERE stock>0", null).use { p ->
+            while (p.moveToNext()) {
+                val pid = p.getLong(0)
+                var left = p.getInt(1)
+                var oldest = System.currentTimeMillis()
+                db.rawQuery(
+                    "SELECT delta, unit_cost, ts, reason FROM stock_moves WHERE product_id=? AND delta>0 AND unit_cost IS NOT NULL ORDER BY ts DESC, id DESC",
+                    arrayOf(pid.toString()),
+                ).use { m ->
+                    while (left > 0 && m.moveToNext()) {
+                        val q = minOf(left, m.getInt(0))
+                        insertLot(db, pid, q, m.getLong(1), m.getLong(2), m.getString(3))
+                        left -= q
+                        oldest = m.getLong(2)
+                    }
+                }
+                // Unités plus anciennes, sans prix enregistré : au coût moyen connu, sinon inconnu.
+                if (left > 0) insertLot(db, pid, left, p.getLong(2).takeIf { it > 0 }, oldest - 1, "Stock avant le passage au PEPS")
+            }
+        }
     }
 
     /** v6 : journal de toutes les actions (qui, quoi, quand). */
@@ -202,10 +260,11 @@ class Repository(context: Context) {
      * Sauvegarde complète dans un seul fichier SQLite : une copie de la base (comptes, produits, historique, caisse,
      * réglages), avec les photos rangées dans la table backup_images de la copie.
      */
-    fun exportBackup(outDir: File): File {
+    fun exportBackup(outDir: File, auto: Boolean = false): File {
         outDir.mkdirs()
-        val f = File(outDir, "sauvegarde-caisse-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.FRANCE).format(Date()) + ".db")
-        db.log(ADMIN, "Sauvegarde exportée", f.name) // avant la copie, pour figurer dans la sauvegarde
+        val f = File(outDir, (if (auto) "sauvegarde-auto-" else "sauvegarde-caisse-") + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.FRANCE).format(Date()) + ".db")
+        // avant la copie, pour figurer dans la sauvegarde
+        if (auto) db.log("Système", "Sauvegarde automatique", f.name) else db.log(ADMIN, "Sauvegarde exportée", f.name)
         db.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() } // sans effet hors mode WAL
         tx { dbFile.copyTo(f, overwrite = true) } // sous verrou : aucune écriture pendant la copie
         SQLiteDatabase.openDatabase(f.path, null, SQLiteDatabase.OPEN_READWRITE).use { b ->
@@ -216,6 +275,31 @@ class Repository(context: Context) {
         }
         File(f.path + "-journal").delete()
         return f
+    }
+
+    // Date de la dernière sauvegarde automatique : propre à la tablette, hors de la base
+    // (importer une ancienne sauvegarde ne doit pas relancer une sauvegarde qui effacerait l'une des 3 gardées).
+    private val prefs get() = appCtx.getSharedPreferences("caisse", Context.MODE_PRIVATE)
+
+    /** Dernière sauvegarde automatique (0 = jamais). */
+    val lastAutoBackup: Long get() = prefs.getLong("last_auto_backup", 0L)
+
+    /**
+     * Sauvegarde automatique : si le créneau de 18 h est passé sans sauvegarde (tablette éteinte à 18 h : dès le
+     * lancement), un .db va dans Téléchargements/Sauvegardes caisse et seuls les 3 derniers sont gardés.
+     * Renvoie vrai si une sauvegarde a été faite ; lève une exception si elle a échoué (elle sera retentée).
+     */
+    fun autoBackupIfDue(now: Long = System.currentTimeMillis()): Boolean {
+        if (!autoBackupDue(lastAutoBackup, now)) return false
+        val f = exportBackup(File(appCtx.cacheDir, "exports"), auto = true)
+        try {
+            saveToDownloads(appCtx, f, "application/octet-stream", AUTO_BACKUP_DIR)
+            pruneDownloads(appCtx, AUTO_BACKUP_DIR, "sauvegarde-auto-", AUTO_BACKUPS_KEPT)
+        } finally {
+            f.delete()
+        }
+        prefs.edit().putLong("last_auto_backup", now).commit()
+        return true
     }
 
     /**
@@ -615,7 +699,7 @@ class Repository(context: Context) {
 
     fun products(includeInactive: Boolean = false): List<Product> =
         db.rawQuery(
-            "SELECT id,name,price,emoji,active,position,image,stock,low_stock,avg_cost FROM products " +
+            "SELECT id,name,price,emoji,active,position,image,stock,low_stock FROM products " +
                 (if (includeInactive) "" else "WHERE active=1 ") +
                 "ORDER BY position, name COLLATE NOCASE", null
         ).use { c ->
@@ -623,7 +707,7 @@ class Repository(context: Context) {
                 while (c.moveToNext()) add(
                     Product(
                         c.getLong(0), c.getString(1), c.getLong(2), c.getString(3), c.getInt(4) == 1, c.getInt(5),
-                        c.str(6), if (c.isNull(7)) null else c.getInt(7), c.getInt(8), c.getLong(9),
+                        c.str(6), if (c.isNull(7)) null else c.getInt(7), c.getInt(8),
                     )
                 )
             }
@@ -677,6 +761,7 @@ class Repository(context: Context) {
         execSQL("DELETE FROM ticket_labels WHERE ref_id IN (SELECT id FROM product_refs WHERE product_id=?)", arrayOf(id))
         delete("product_refs", "product_id=?", args(id))
         delete("stock_moves", "product_id=?", args(id)) // seulement le stock initial
+        delete("stock_lots", "product_id=?", args(id))
         delete("price_history", "product_id=?", args(id))
         delete("products", "id=?", args(id))
         log(ADMIN, "Produit supprimé", name)
@@ -734,7 +819,7 @@ class Repository(context: Context) {
     }
 
     /**
-     * Valide une course : stock incrémenté au coût moyen pondéré, dernier prix d'achat des références
+     * Valide une course : un lot de stock par ligne au prix payé (PEPS), dernier prix d'achat des références
      * mis à jour, et sortie « Courses » de la caisse (somme des lignes). Renvoie le total.
      */
     fun commitCourses(lines: List<CourseLine>): Long = tx {
@@ -751,7 +836,8 @@ class Repository(context: Context) {
         total
     }
 
-    private fun SQLiteDatabase.logStock(productId: Long, delta: Int, reason: String, unitCost: Long? = null) {
+    /** [cost] = valeur au prix d'achat d'un écart d'inventaire (positive = perte). */
+    private fun SQLiteDatabase.logStock(productId: Long, delta: Int, reason: String, unitCost: Long? = null, cost: Long? = null) {
         val name = rawQuery("SELECT name FROM products WHERE id=?", args(productId)).use {
             if (it.moveToFirst()) it.getString(0) else "?"
         }
@@ -759,31 +845,93 @@ class Repository(context: Context) {
             put("product_id", productId); put("product_name", name); put("delta", delta)
             put("reason", reason); put("ts", System.currentTimeMillis())
             if (unitCost != null) put("unit_cost", unitCost)
+            if (cost != null) put("cost", cost)
         })
     }
 
+    // ---------- Lots de stock (PEPS : les unités les plus anciennes sortent en premier) ----------
+
+    private fun SQLiteDatabase.lotsOf(productId: Long): List<StockLot> =
+        rawQuery("SELECT id, qty_left, unit_cost, ts, source FROM stock_lots WHERE product_id=? AND qty_left>0 ORDER BY ts, id", args(productId))
+            .use { c -> buildList { while (c.moveToNext()) add(StockLot(c.getLong(0), c.getInt(1), if (c.isNull(2)) null else c.getLong(2), c.getLong(3), c.getString(4))) } }
+
+    /** Lots encore en stock d'un produit, du plus ancien (vendu en premier) au plus récent. */
+    fun lots(productId: Long): List<StockLot> = db.lotsOf(productId)
+
+    /** Sortie PEPS : retire [qty] unités des lots les plus anciens et renvoie leur coût. */
+    private fun SQLiteDatabase.takeFromLots(productId: Long, qty: Int): FifoTake =
+        fifoTake(lotsOf(productId), qty).also { t ->
+            t.uses.forEach { (lot, q) -> execSQL("UPDATE stock_lots SET qty_left=qty_left-? WHERE id=?", arrayOf(q, lot)) }
+        }
+
+    /** Dernier prix d'achat connu (lots, sinon références magasin) : sert pour des unités entrées sans prix. */
+    private fun SQLiteDatabase.lastKnownCost(productId: Long): Long? =
+        rawQuery("SELECT unit_cost FROM stock_lots WHERE product_id=? AND unit_cost IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1", args(productId))
+            .use { if (it.moveToFirst()) it.getLong(0) else null }
+            ?: rawQuery("SELECT cost FROM product_refs WHERE product_id=? AND cost>0 ORDER BY buy_count DESC LIMIT 1", args(productId))
+                .use { if (it.moveToFirst()) it.getLong(0) else null }
+
     /**
-     * Entrée en stock. Avec un [unitCost], le coût moyen pondéré devient
-     * (stock × coût moyen + qté × prix) / (stock + qté) ; sans prix, il ne change pas.
-     * Un produit dont le stock n'est pas suivi ne voit que son coût moyen mis à jour.
+     * Écart de stock (inventaire, correction) : une sortie est prise dans les lots les plus anciens ; une entrée forme
+     * un lot au prix [unitCost], sinon au dernier prix connu. Renvoie la valeur au prix d'achat (positive = perte).
      */
+    private fun SQLiteDatabase.stockGap(productId: Long, delta: Int, unitCost: Long?): Long =
+        if (delta < 0) takeFromLots(productId, -delta).cost
+        else (unitCost ?: lastKnownCost(productId)).let { c ->
+            insertLot(this, productId, delta, c, System.currentTimeMillis(), "Inventaire")
+            -delta * (c ?: 0)
+        }
+
+    /**
+     * Activation du suivi du stock : les [value] unités comptées gardent les lots les plus récents (PEPS) ; s'il en
+     * manque, elles forment un lot plus ancien au prix [unitCost], sinon au dernier prix connu.
+     */
+    private fun SQLiteDatabase.resetLots(productId: Long, value: Int, unitCost: Long?) {
+        val lots = lotsOf(productId)
+        val cost = unitCost ?: lastKnownCost(productId)
+        var keep = value
+        for (l in lots.asReversed()) {
+            val k = minOf(l.qtyLeft, keep)
+            if (k != l.qtyLeft) execSQL("UPDATE stock_lots SET qty_left=? WHERE id=?", arrayOf(k, l.id))
+            keep -= k
+        }
+        if (keep > 0) insertLot(this, productId, keep, cost, (lots.minOfOrNull { it.ts } ?: System.currentTimeMillis()) - 1, "Stock initial")
+    }
+
+    /** Annulation d'une vente : les unités retournent dans les lots d'où elles venaient. */
+    private fun SQLiteDatabase.returnToLots(txnId: Long, productId: Long, qty: Int) {
+        var back = 0
+        rawQuery("SELECT lot_id, qty FROM lot_uses WHERE txn_id=?", args(txnId)).use { c ->
+            while (c.moveToNext()) {
+                execSQL("UPDATE stock_lots SET qty_left=qty_left+? WHERE id=?", arrayOf(c.getInt(1), c.getLong(0)))
+                back += c.getInt(1)
+            }
+        }
+        delete("lot_uses", "txn_id=?", args(txnId))
+        if (back >= qty) return
+        // Unités vendues sans lot (vente d'avant le PEPS, ou sans prix connu) : nouveau lot au coût enregistré sur la vente.
+        rawQuery("SELECT COALESCE(cost,0), cost_missing, ts FROM txns WHERE id=?", args(txnId)).use {
+            if (!it.moveToFirst()) return
+            val unit = if (back == 0 && it.getInt(1) == 0 && qty > 0) it.getLong(0) / qty else null
+            insertLot(this, productId, qty - back, unit, it.getLong(2), "Vente annulée")
+        }
+    }
+
+    /** Entrée en stock : un nouveau lot au prix [unitCost] (null = inconnu) ; le stock suivi augmente. */
     private fun SQLiteDatabase.addStock(productId: Long, qty: Int, reason: String, unitCost: Long?) {
-        val (stock, avg) = rawQuery("SELECT stock, avg_cost FROM products WHERE id=?", args(productId)).use {
-            if (it.moveToFirst()) (if (it.isNull(0)) null else it.getInt(0)) to it.getLong(1) else return
+        val tracked = rawQuery("SELECT stock IS NOT NULL FROM products WHERE id=?", args(productId)).use {
+            if (it.moveToFirst()) it.getInt(0) == 1 else return
         }
-        if (unitCost != null && qty > 0) {
-            val newAvg = weightedAverageCost(stock ?: 0, avg, qty, unitCost)
-            execSQL("UPDATE products SET avg_cost=? WHERE id=?", arrayOf(newAvg, productId))
-        }
-        if (stock != null) {
+        if (qty > 0) insertLot(this, productId, qty, unitCost, System.currentTimeMillis(), reason)
+        if (tracked) {
             execSQL("UPDATE products SET stock=stock+? WHERE id=?", arrayOf(qty, productId))
             logStock(productId, qty, reason, unitCost)
         }
     }
 
-    /** Réappro manuel (sans prix : le coût moyen ne change pas). */
-    fun restock(productId: Long, qty: Int) = tx {
-        addStock(productId, qty, "Réappro manuel", null)
+    /** Réappro manuel au prix [unitCost] (sinon au dernier prix d'achat connu). */
+    fun restock(productId: Long, qty: Int, unitCost: Long? = null) = tx {
+        addStock(productId, qty, "Réappro manuel", unitCost ?: lastKnownCost(productId))
         log(ADMIN, "Réappro manuel", "+$qty ${productName(productId)}")
     }
 
@@ -799,15 +947,18 @@ class Repository(context: Context) {
             } ?: return@mapNotNull null
             if (value == old) return@mapNotNull null
             execSQL("UPDATE products SET stock=? WHERE id=?", arrayOf(value, pid))
-            logStock(pid, value - old, "Inventaire")
+            logStock(pid, value - old, "Inventaire", cost = stockGap(pid, value - old, null))
             StockMove(0, name, value - old, "Inventaire", now)
         }
         log(ADMIN, "Inventaire", if (gaps.isEmpty()) "aucun écart" else gaps.joinToString(", ") { "${it.productName} ${if (it.delta > 0) "+" else ""}${it.delta}" })
         gaps
     }
 
-    /** Fixe le stock exact (inventaire). [value] null = ne plus suivre le stock. */
-    fun setStock(productId: Long, value: Int?, lowStock: Int) = tx {
+    /**
+     * Fixe le stock exact (inventaire). [value] null = ne plus suivre le stock. [unitCost] = prix d'achat des unités
+     * ajoutées (stock de départ, correction à la hausse), sinon le dernier prix connu.
+     */
+    fun setStock(productId: Long, value: Int?, lowStock: Int, unitCost: Long? = null) = tx {
         val old = rawQuery("SELECT stock FROM products WHERE id=?", args(productId)).use {
             if (it.moveToFirst() && !it.isNull(0)) it.getInt(0) else null
         }
@@ -816,7 +967,11 @@ class Repository(context: Context) {
             put("low_stock", lowStock.coerceAtLeast(0))
         }, "id=?", args(productId))
         // Activer le suivi n'est pas un écart d'inventaire : la quantité de départ est un « Stock initial ».
-        if (value != null && value != old) logStock(productId, value - (old ?: 0), if (old == null) "Stock initial" else "Inventaire")
+        when {
+            value == null || value == old -> Unit
+            old == null -> { resetLots(productId, value, unitCost); logStock(productId, value, "Stock initial", unitCost) }
+            else -> logStock(productId, value - old, "Inventaire", cost = stockGap(productId, value - old, unitCost))
+        }
         if (value != old) log(
             ADMIN, "Stock réglé",
             productName(productId) + " : " + when { value == null -> "suivi arrêté"; old == null -> "suivi activé, $value"; else -> "$old → $value" },
@@ -852,7 +1007,9 @@ class Repository(context: Context) {
         if (limit != NO_LIMIT && c.balance - total < -limit) return@tx ConsumeResult.Insufficient(c.balance)
         val now = System.currentTimeMillis()
         lines.forEach { (p, q) ->
-            insert("txns", null, ContentValues().apply {
+            // Coût exact : les unités sont prises dans les lots les plus anciens (PEPS).
+            val take = takeFromLots(p.id, q)
+            val txnId = insert("txns", null, ContentValues().apply {
                 put("client_id", clientId)
                 put("client_name", c.name)
                 put("kind", Kind.CONSO)
@@ -861,8 +1018,12 @@ class Repository(context: Context) {
                 put("qty", q)
                 put("amount", -p.price * q)
                 put("ts", now)
-                put("unit_cost", p.avgCost)
+                put("cost", take.cost)
+                put("cost_missing", take.missing)
             })
+            take.uses.forEach { (lot, n) ->
+                insert("lot_uses", null, ContentValues().apply { put("txn_id", txnId); put("lot_id", lot); put("qty", n) })
+            }
             execSQL("UPDATE products SET stock=stock-? WHERE id=? AND stock IS NOT NULL", arrayOf(q, p.id))
         }
         execSQL("UPDATE clients SET balance=balance-? WHERE id=?", arrayOf(total, clientId))
@@ -886,6 +1047,7 @@ class Repository(context: Context) {
         execSQL("UPDATE clients SET balance=balance-? WHERE id=?", arrayOf(row.amount, row.clientId))
         if (row.kind == Kind.CONSO && row.productId != null) {
             execSQL("UPDATE products SET stock=stock+? WHERE id=? AND stock IS NOT NULL", arrayOf(row.qty, row.productId))
+            returnToLots(txnId, row.productId, row.qty)
         }
         val who = client(row.clientId)?.name ?: "?"
         log(ADMIN, "Opération annulée", "$who : " + (if (row.kind == Kind.CONSO) "${row.qty} × ${row.productId?.let { productName(it) } ?: "?"}, " else "") + formatSigned(row.amount))
@@ -1055,10 +1217,15 @@ class Repository(context: Context) {
 
     fun stats(from: Long, to: Long = Long.MAX_VALUE): Stats {
         val products = db.rawQuery(
-            "SELECT product_name, SUM(qty), SUM(-amount), SUM(qty*unit_cost) FROM txns " +
+            "SELECT product_name, SUM(qty), SUM(-amount), SUM(COALESCE(cost,0)), SUM(cost_missing) FROM txns " +
                 "WHERE kind=? AND cancelled=0 AND ts>=? AND ts<? GROUP BY product_name ORDER BY 2 DESC",
             args(Kind.CONSO, from, to)
-        ).use { c -> buildList { while (c.moveToNext()) add(ProductStat(c.getString(0) ?: "?", c.getInt(1), c.getLong(2), if (c.isNull(3)) null else c.getLong(3))) } }
+        ).use { c ->
+            buildList {
+                // coût null = aucune unité vendue n'a de prix d'achat connu
+                while (c.moveToNext()) add(ProductStat(c.getString(0) ?: "?", c.getInt(1), c.getLong(2), if (c.getInt(4) >= c.getInt(1)) null else c.getLong(3)))
+            }
+        }
         val recharges = db.scalar(
             "SELECT SUM(amount) FROM txns WHERE kind=? AND cancelled=0 AND ts>=? AND ts<?", Kind.RECHARGE, from, to
         )
@@ -1076,7 +1243,7 @@ class Repository(context: Context) {
     fun consoPoints(from: Long, productName: String? = null): List<ConsoPoint> {
         val extra = if (productName != null) " AND product_name=?" else ""
         val a = if (productName != null) args(Kind.CONSO, from, productName) else args(Kind.CONSO, from)
-        return db.rawQuery("SELECT ts, qty, -amount, qty*COALESCE(unit_cost,0) FROM txns WHERE kind=? AND cancelled=0 AND ts>=?$extra ORDER BY ts", a)
+        return db.rawQuery("SELECT ts, qty, -amount, COALESCE(cost,0) FROM txns WHERE kind=? AND cancelled=0 AND ts>=?$extra ORDER BY ts", a)
             .use { c -> buildList { while (c.moveToNext()) add(ConsoPoint(c.getLong(0), c.getInt(1), c.getLong(2), c.getLong(3))) } }
     }
 
@@ -1090,17 +1257,14 @@ class Repository(context: Context) {
 
     /** Bénéfice entre [from] et [to] : marge sur les ventes, moins les écarts d'inventaire, plus les écarts de caisse. */
     fun profit(from: Long, to: Long = Long.MAX_VALUE): Profit {
+        // Coûts exacts mémorisés (PEPS) ; les unités sans prix d'achat connu sont comptées à part.
         val (sales, cost, noCost) = db.rawQuery(
-            "SELECT COALESCE(SUM(-amount),0), COALESCE(SUM(qty*COALESCE(unit_cost,0)),0), " +
-                "COALESCE(SUM(CASE WHEN COALESCE(unit_cost,0)=0 THEN -amount ELSE 0 END),0) " +
+            "SELECT COALESCE(SUM(-amount),0), COALESCE(SUM(COALESCE(cost,0)),0), " +
+                "COALESCE(SUM(CASE WHEN qty>0 THEN (-amount/qty)*cost_missing ELSE 0 END),0) " +
                 "FROM txns WHERE kind=? AND cancelled=0 AND ts>=? AND ts<?",
             args(Kind.CONSO, from, to)
         ).use { it.moveToFirst(); Triple(it.getLong(0), it.getLong(1), it.getLong(2)) }
-        // shortcut: écarts valorisés au coût moyen actuel du produit (le coût au jour de l'inventaire n'est pas mémorisé).
-        val loss = db.scalar(
-            "SELECT SUM(-m.delta*p.avg_cost) FROM stock_moves m JOIN products p ON p.id=m.product_id " +
-                "WHERE m.reason='Inventaire' AND m.ts>=? AND m.ts<?", from, to
-        )
+        val loss = db.scalar("SELECT SUM(COALESCE(cost,0)) FROM stock_moves WHERE reason='Inventaire' AND ts>=? AND ts<?", from, to)
         val gap = db.scalar("SELECT SUM(amount) FROM cash_moves WHERE kind=? AND cancelled=0 AND ts>=? AND ts<?", Cash.RECOMPTAGE, from, to)
         return Profit(sales, cost, noCost, loss, gap)
     }

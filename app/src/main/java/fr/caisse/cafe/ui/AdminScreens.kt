@@ -838,11 +838,21 @@ private fun BackupSection(vm: AppViewModel) {
         if (uri != null) toImport = uri
     }
 
+    val version by vm.version.collectAsState()
+    var lastAuto by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(version) { lastAuto = vm.read { lastAutoBackup } }
+
     Text("Sauvegarde", style = MaterialTheme.typography.titleMedium)
     Text(
         "Une mise à jour de l'app garde les données. La sauvegarde (un seul fichier .db) sert à changer de tablette ou à réinstaller : " +
             "elle contient tout (comptes, produits, stock, historique, caisse, badges, réglages, photos).",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        "Sauvegarde automatique tous les jours à ${fr.caisse.cafe.data.AUTO_BACKUP_HOUR} h (ou dès le lancement si la tablette était éteinte) " +
+            "dans « Téléchargements › ${fr.caisse.cafe.data.AUTO_BACKUP_DIR} » ; les ${fr.caisse.cafe.data.AUTO_BACKUPS_KEPT} dernières sont gardées. " +
+            "Dernière : " + if (lastAuto > 0) formatDate(lastAuto) else "pas encore faite.",
+        style = MaterialTheme.typography.bodySmall,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(enabled = !busy, onClick = {
@@ -914,22 +924,11 @@ private fun CashRow(c: CashMove) {
 /** Télécharge le fichier dans le dossier « Téléchargements » de la tablette et l'indique à l'écran. */
 private fun downloadToTablet(ctx: Context, f: File, mime: String) {
     try {
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, f.name)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
-            }
-            val uri = ctx.contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("dossier Téléchargements inaccessible")
-            ctx.contentResolver.openOutputStream(uri)?.use { out -> f.inputStream().use { it.copyTo(out) } }
-            Toast.makeText(ctx, "Téléchargé dans « Téléchargements » : ${f.name}", Toast.LENGTH_LONG).show()
-        } else {
-            // shortcut: avant Android 10, copie dans le dossier de l'app (pas de permission de stockage demandée).
-            val dir = ctx.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: error("stockage indisponible")
-            f.copyTo(File(dir, f.name), overwrite = true)
-            Toast.makeText(ctx, "Enregistré dans ${dir.path}", Toast.LENGTH_LONG).show()
-        }
+        val where = fr.caisse.cafe.data.saveToDownloads(ctx, f, mime)
+        Toast.makeText(
+            ctx, if (android.os.Build.VERSION.SDK_INT >= 29) "Téléchargé dans « Téléchargements » : ${f.name}" else "Enregistré dans $where",
+            Toast.LENGTH_LONG,
+        ).show()
     } catch (e: Exception) {
         Toast.makeText(ctx, "Téléchargement impossible : ${e.message}", Toast.LENGTH_LONG).show()
     }
@@ -1000,9 +999,9 @@ private fun ProfitTab(vm: AppViewModel, period: Int, onPeriod: (Int) -> Unit) {
                     )
                     HorizontalDivider(Modifier.padding(vertical = 6.dp))
                     SummaryLine("Ventes", formatMoney(p.sales))
-                    SummaryLine("− Coût des produits vendus (coût moyen)", formatMoney(p.cost))
+                    SummaryLine("− Coût des produits vendus (prix d'achat réels, PEPS)", formatMoney(p.cost))
                     SummaryLine("= Marge", formatMoney(p.margin))
-                    SummaryLine("± Écarts d'inventaire (− = disparu du frigo)", formatSigned(-p.inventoryLoss))
+                    SummaryLine("± Écarts d'inventaire au prix d'achat (− = disparu du frigo)", formatSigned(-p.inventoryLoss))
                     SummaryLine("± Écarts de recomptage de la caisse", formatSigned(p.cashGap))
                     SummaryLine("= Bénéfice net", formatMoney(p.net))
                     if (p.salesWithoutCost > 0) Text(

@@ -120,9 +120,9 @@ fun Repository.exportPdf(dir: File, from: Long, to: Long, monthLabel: String): F
 
     pdf.heading("Bénéfices")
     pdf.row(listOf("Ventes", formatMoney(profit.sales)), w2)
-    pdf.row(listOf("− Coût des produits vendus (coût moyen)", formatMoney(profit.cost)), w2)
+    pdf.row(listOf("− Coût des produits vendus (prix d'achat réels, PEPS)", formatMoney(profit.cost)), w2)
     pdf.row(listOf("= Marge", formatMoney(profit.margin)), w2, bold = true)
-    pdf.row(listOf("± Écarts d'inventaire au coût moyen (− = disparu du frigo)", formatSigned(-profit.inventoryLoss)), w2)
+    pdf.row(listOf("± Écarts d'inventaire au prix d'achat (− = disparu du frigo)", formatSigned(-profit.inventoryLoss)), w2)
     pdf.row(listOf("± Écarts de recomptage de la caisse", formatMoney(profit.cashGap)), w2)
     pdf.row(listOf("= Bénéfice net", formatMoney(profit.net)), w2, bold = true, color = if (profit.net < 0) RED else Color.BLACK)
     if (profit.salesWithoutCost > 0) pdf.text("${formatMoney(profit.salesWithoutCost)} de ventes sans coût d'achat connu : leur marge est surestimée.", RED)
